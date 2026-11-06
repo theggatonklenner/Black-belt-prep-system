@@ -110,7 +110,8 @@ function draw() {
   const days = E.due ? Math.round((new Date(E.due + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000) : null;
   $('#rules').innerHTML = [E.min_words ? `At least <b>${E.min_words}</b> words.` : '', E.due ? `Due <b>${esc(fmtDate(E.due))}</b>${days < 0 ? ` <span style="color:var(--danger)">(${-days} day${days === -1 ? '' : 's'} late)</span>` : days === 0 ? ' (today)' : days <= 7 ? ` (${days} day${days === 1 ? '' : 's'} to go)` : ''}.` : ''].filter(Boolean).join(' ');
   const st = E.status;
-  $('#status').innerHTML = st === 'submitted' ? `<div class="banner ok"><b>Handed in ${esc(fmtWhen(E.submitted_at))}</b><span class="small">Thank you. You can still change it and hand it in again until it's marked.</span></div>`
+  $('#status').innerHTML = E.overdue ? `<div class="banner bad"><b>The due date has passed</b><span class="small">Essays closed on ${esc(fmtDate(E.due))} and can no longer be changed. Please speak to your instructor if you need to.</span></div>`
+    : st === 'submitted' ? `<div class="banner ok"><b>Handed in ${esc(fmtWhen(E.submitted_at))}</b><span class="small">Thank you. You can still change it and hand it in again until it's marked.</span></div>`
     : st === 'needs_changes' ? `<div class="banner warn"><b>Your instructor has sent it back for some changes</b>${E.feedback ? `<p class="feedback">${esc(E.feedback)}</p>` : ''}<span class="small">Make the changes below, then hand it in again.</span></div>`
     : st === 'reviewed' ? `<div class="banner ok"><b>Your essay has been marked${E.mark ? ': ' + esc(E.mark) : ''}</b>${E.feedback ? `<p class="feedback">${esc(E.feedback)}</p>` : ''}<span class="small">Well done. It can't be changed now.</span></div>` : '';
   const saved = st === 'not_submitted' ? store.get(draftKey) : null;
@@ -118,7 +119,7 @@ function draw() {
   $('#body').disabled = $('#pick').disabled = $('#go').disabled = !!E.locked;
   $('#form').querySelectorAll('p.muted.small')[0].hidden = !!E.locked;
   $('#draftNote').hidden = !!E.locked || st !== 'not_submitted';
-  $('#go').textContent = E.locked ? 'Marked' : E.version ? 'Hand in again' : 'Hand in';
+  $('#go').textContent = E.overdue ? 'Closed' : E.locked ? 'Marked' : E.version ? 'Hand in again' : 'Hand in';
   $('#keepRow').hidden = !E.file_name || !!E.locked; $('#oldFile').textContent = E.file_name || '';
   $('#fileName').textContent = E.locked && E.file_name ? 'File: ' + E.file_name : 'No file';
   file = null; count();
