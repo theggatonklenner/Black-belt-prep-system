@@ -16,7 +16,7 @@
 //   { action: 'send', items: [{ student_id, cycle_id, kind, body }] }
 
 const API = 'https://services.leadconnectorhq.com';
-const KINDS = { invite: ['grading'], congrats: ['grading'], not_ready: ['instructor', 'grading'], essay: ['instructor'], polo: ['grading'] };   // who may send each kind (admins always can)
+const KINDS = { invite: ['grading'], congrats: ['grading'], not_ready: ['instructor', 'grading'], essay: ['instructor'], feedback: ['instructor', 'grading'], polo: ['grading'] };   // who may send each kind (admins always can)
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

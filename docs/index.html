@@ -1240,6 +1240,7 @@ async function essayLinks(cid, sid, fresh) {
   await loadAll(); return r || [];
 }
 const essayMsg = (s, url, c) => `Hi ${s.full_name.split(' ')[0]}, here is your personal link for your black belt essay (going for ${nextBelt(s.belt_rank)})${c && c.essay_due ? `, due ${fmt(c.essay_due, { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}. Submit it here: ${url}`;
+const feedbackMsg = (s, who, url) => `Hi ${s.full_name.split(' ')[0]}, ${who} has reviewed your black belt essay and left some feedback. Please read their notes and submit your updated essay here: ${url}`;
 async function copyText(t, what) { try { await navigator.clipboard.writeText(t); toast(`${what} copied`); } catch (e) { toast('Press and hold the text to copy it.'); } }
 
 state.es = { cycle: null, filter: 'all', search: '' };
@@ -1470,6 +1471,14 @@ async function openEssay(cid, sid) {
     try {
       await run(sb.from('prep_essays').update({ status, mark: $('#esMarkVal').value.trim() || null, feedback: fb || null }).eq('essay_id', e.essay_id),
         status === 'reviewed' ? 'Marked as reviewed' : 'Sent back for changes');
+      if (status === 'needs_changes') {
+        try {
+          const { data: { session } } = await sb.auth.getSession();
+          const who = (session && session.user && (session.user.user_metadata?.full_name || session.user.user_metadata?.name)) || 'Your instructor';
+          await sendTexts([{ student_id: sid, cycle_id: cid, kind: 'feedback', body: feedbackMsg(s0, who, url) }]);
+          toast('Student texted about the feedback');
+        } catch (er) { toast('Sent back, but the text didn\'t send: ' + errMsg(er), 6000); }
+      }
       await loadAll(); render(); openEssay(cid, sid);
     } catch (er) { toast(errMsg(er), 6000); }
   };
