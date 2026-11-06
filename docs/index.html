@@ -1509,7 +1509,8 @@ function msgVars(cid, sid, kind) {
   return { first_name: s.full_name.split(' ')[0], name: s.full_name, belt: target, current_belt: s.belt_rank || '',
     grading_date: c.grading_date ? fmt(c.grading_date, { weekday: 'long', day: 'numeric', month: 'long' }) : '',
     reason: (r.reason && RD_REASON_TEXT[r.reason]) || 'a little more preparation',
-    link: kind === 'essay' ? (e && e.token ? essayUrl(e.token) : '') : (c.invite_link || '') };
+    link: kind === 'essay' ? (e && e.token ? essayUrl(e.token) : '')
+      : (kind === 'invite' && s.efc_ref && bbData[cid] && bbData[cid].tokens && bbData[cid].tokens[s.efc_ref] ? bbLink(bbData[cid].tokens[s.efc_ref]) : (c.invite_link || '')) };
 }
 // Who each kind of message is for, in a cycle
 function textCandidates(cid, kind) {
@@ -1541,6 +1542,7 @@ async function openTexts(cid, kind = 'invite', only) {
   if (!kinds.includes(kind)) kind = kinds[0];
   if (!kind) return toast('Your login cannot send texts.');
   if (kind === 'essay') { try { await essayLinks(cid, only ? only[0] : null); } catch (e) { /* shown below as no link */ } }
+  if (kind === 'invite') { try { await loadBbBooking(cid); } catch (e) { /* no booking day: falls back to the cycle link */ } }
   let body = msgTpl(kind);
   const people = only ? only.map(student).filter(Boolean) : textCandidates(cid, kind);
   const picked = new Set(people.filter(s => mobileOk(s.contact_phone) && !lastText(cid, s.student_id, kind)).map(s => s.student_id));
@@ -1550,7 +1552,7 @@ async function openTexts(cid, kind = 'invite', only) {
     const noLink = /\{link\}/.test(body) && first && !msgVars(cid, first.student_id, kind).link;
     openSheet(`<div class="body">${sheetHead('Text families', `${esc(c.name)} · sent through GoHighLevel`)}
       ${only ? '' : `<div class="seg" role="group" aria-label="Message">${kinds.map(k => `<button type="button" data-tk="${k}" aria-pressed="${k === kind}">${MSG_KINDS[k]}</button>`).join('')}</div>`}
-      ${kind === 'invite' && !c.invite_link ? `<div class="banner"><span>No booking and payment link on this cycle yet${has('admin') ? '. Add it on the cycle (Grading invitation link).' : '.'}</span></div>` : ''}
+      ${kind === 'invite' && !c.invite_link && !(bbData[cid] && bbData[cid].day) ? `<div class="banner"><span>No booking link yet${has('admin') ? '. Set up EFC booking on the Grading screen, or add a cycle link (Grading invitation link).' : '.'}</span></div>` : ''}
       <div class="field"><label for="txBody">Message</label><textarea id="txBody" rows="4" maxlength="1000">${esc(body)}</textarea>
         <p class="hint">Filled in for each student: {first_name} {name} {belt} {current_belt} {grading_date} {link} {reason}. Changes here are for this send only${has('admin') ? '; change the usual wording in More &gt; Settings' : ''}.</p></div>
       ${first ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><b class="small">Preview for ${esc(first.full_name)}</b><div id="txPrev" style="white-space:pre-wrap">${esc(preview)}</div></div>` : ''}
@@ -2829,8 +2831,10 @@ async function loadBbBooking(cid) {
   if (error) throw error;
   const day = (days || [])[0] || null;
   let entries = [];
-  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, full_name, belt_to, token, booked_at, paid, paid_how, efc_by_hand, result').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
-  bbData[cid] = { day, entries };
+  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_to, token, booked_at, paid, paid_how, efc_by_hand, result').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
+  const tokens = {};   // efc_ref -> booking token, so each candidate's invite text can carry their own link
+  for (const e of entries) if (e.member_key && e.member_key.startsWith('efc:') && e.token) tokens[e.member_key.slice(4)] = e.token;
+  bbData[cid] = { day, entries, tokens };
   return bbData[cid];
 }
 
