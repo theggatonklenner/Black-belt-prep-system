@@ -1239,7 +1239,7 @@ async function essayLinks(cid, sid, fresh) {
   const r = await run(sb.rpc('prep_essay_links', { p_cycle: cid, p_student: sid || null, p_new: !!fresh }));
   await loadAll(); return r || [];
 }
-const essayMsg = (s, url, c) => `Hi ${s.full_name.split(' ')[0]}, here is your personal link for your black belt essay (going for ${nextBelt(s.belt_rank)})${c && c.essay_due ? `, due ${fmt(c.essay_due, { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}. Type or paste it, or upload a file: ${url}`;
+const essayMsg = (s, url, c) => `Hi ${s.full_name.split(' ')[0]}, here is your personal link for your black belt essay (going for ${nextBelt(s.belt_rank)})${c && c.essay_due ? `, due ${fmt(c.essay_due, { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}. Submit it here: ${url}`;
 async function copyText(t, what) { try { await navigator.clipboard.writeText(t); toast(`${what} copied`); } catch (e) { toast('Press and hold the text to copy it.'); } }
 
 state.es = { cycle: null, filter: 'all', search: '' };
