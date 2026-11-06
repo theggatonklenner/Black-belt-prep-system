@@ -1231,7 +1231,7 @@ const essayQ = rank => state.essayQs.find(q => q.target_rank === rank) || null;
 const needsEssay = s => !!s && ESSAY_RANKS.includes(nextBelt(s.belt_rank));
 const essayStatus = (cid, sid) => (essayFor(cid, sid) || {}).status || 'not_submitted';
 const essayLate = (c, e) => !!(c && c.essay_due && e && e.submitted_at && e.submitted_at.slice(0, 10) > c.essay_due);
-const essayUrl = token => location.origin + location.pathname.replace(/index\.html$/, '').replace(/\/?$/, '/') + 'essay/#t=' + token;
+const essayUrl = token => location.origin + '/e/#' + token;   // short root link -> /e/ redirects to the essay page
 // Everyone in a cycle who needs an essay, with their essay (if the record exists yet)
 const essayRows = cid => [...enrolledIds(cid)].map(student).filter(needsEssay).map(s => ({ s, e: essayFor(cid, s.student_id), st: essayStatus(cid, s.student_id) }))
   .sort((a, b) => a.s.full_name.localeCompare(b.s.full_name));

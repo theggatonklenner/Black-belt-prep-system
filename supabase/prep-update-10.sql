@@ -109,7 +109,7 @@ begin
      where e.cycle_id = p_cycle and (p_student is null or e.student_id = p_student)
        and public.prep_next_belt(s.belt_rank) in ('1st Dan Black Belt', '2nd Dan', '3rd Dan', '4th Dan', '5th Dan', '6th Dan', '7th Dan', '8th Dan', '9th Dan')
   loop
-    t := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+    t := encode(gen_random_bytes(12), 'hex');
     insert into public.prep_essays (cycle_id, student_id, target_rank, token) values (p_cycle, r.student_id, r.target, t)
       on conflict (cycle_id, student_id) do nothing;
     if p_new and p_student is not null then
