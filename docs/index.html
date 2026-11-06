@@ -2840,9 +2840,8 @@ async function renderBbBooking(c) {
   let data;
   try { data = await loadBbBooking(cid); } catch (e) { box.hidden = true; return; }   // cb tables not reachable (or test env): hide quietly
   if (!$('#grBooking') || state.gr.cycle !== cid || state.view !== 'grading') return;   // moved on while loading
-  const { day, entries } = data, nominated = grRows().filter(x => x.e.is_grading).length;
-  if (!day && !nominated) { box.hidden = true; return; }
-  box.hidden = false;
+  const { day, entries } = data;
+  box.hidden = false;   // always available to grading staff, so the day can be set up before anyone is put forward
   if (!day) {
     box.innerHTML = `<h3>EFC booking</h3>
       <p class="hint">Set up the grading session so candidates can book and pay online, the same way coloured belts do. Pick the belts, date and time, then (after setting up) paste a $0 EFC session ID per school — each school needs its own, because EFC only books a member at their own school.</p>
