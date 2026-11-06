@@ -543,7 +543,7 @@ console.log('\nEssays');
   await fails(() => as('view@ama.test', () => db.query(`select * from prep_essay_links($1)`, [cy])), /cannot see essays/, 'viewers cannot get essay links');
   const links = await as('inst@ama.test', () => rows(`select * from prep_essay_links($1)`, [cy]));
   const e1 = links.find(l => l.student_id === 'E1');
-  ok(e1 && e1.target_rank === '1st Dan Black Belt' && e1.token.length >= 32 && !links.some(l => l.student_id === 'E2' || l.student_id === 'E3'), 'instructors get a personal link for each student going for a Dan (not Probationary Black Belt or Poom)');
+  ok(e1 && e1.target_rank === '1st Dan Black Belt' && /^[A-Za-z0-9_-]{12}$/.test(e1.token) && !links.some(l => l.student_id === 'E2' || l.student_id === 'E3'), 'instructors get a personal link for each student going for a Dan (not Probationary Black Belt or Poom)');
   const again = await as('inst@ama.test', () => rows(`select * from prep_essay_links($1, 'E1')`, [cy]));
   ok(again[0].token === e1.token, 'asking again gives the same link');
   ok((await as('view@ama.test', () => rows(`select * from prep_essays`))).length === 0, 'viewers cannot see essays');

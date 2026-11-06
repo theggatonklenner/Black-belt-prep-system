@@ -124,7 +124,7 @@ function draw() {
   file = null; count();
 }
 async function load() {
-  if (token.length < 32) { E = null; return draw(); }
+  if (token.length < 8) { E = null; return draw(); }
   const { data, error } = await sb.rpc('prep_essay_get', { p_token: token });
   E = error ? null : data; draw();
 }

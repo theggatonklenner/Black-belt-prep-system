@@ -482,7 +482,7 @@ try {
     ok(await page.evaluate(() => state.es.cycle) === escy, 'it opens on the active cycle');
     const tok = ((await q(`select token from prep_essays where cycle_id = $1 and student_id = $2`, [escy, writer.student_id]))[0] || {}).token;
     const url = await page.evaluate(t => essayUrl(t), tok);
-    ok(/\/essay\/#t=[0-9a-f]{64}$/.test(url) && (await page.textContent('#sheet')).includes('What does being a black belt mean to you?'), 'opening a student makes their personal link and shows the question');
+    ok(/\/e\/#[A-Za-z0-9_-]{8,}$/.test(url) && (await page.textContent('#sheet')).includes('What does being a black belt mean to you?'), 'opening a student makes their personal link and shows the question');
     await page.click('#sheet [data-close]'); await page.waitForSelector('#sheet:not([open])', { state: 'attached' }); await page.waitForTimeout(200);
     // The student opens their link (no login)
     const st = await open(null), sp = st.page;

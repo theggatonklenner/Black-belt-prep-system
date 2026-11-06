@@ -109,7 +109,7 @@ begin
      where e.cycle_id = p_cycle and (p_student is null or e.student_id = p_student)
        and public.prep_next_belt(s.belt_rank) in ('1st Dan Black Belt', '2nd Dan', '3rd Dan', '4th Dan', '5th Dan', '6th Dan', '7th Dan', '8th Dan', '9th Dan')
   loop
-    t := encode(gen_random_bytes(12), 'hex');
+    t := translate(left(encode(decode(replace(gen_random_uuid()::text, '-', ''), 'hex'), 'base64'), 12), '+/', '-_');  -- 12 url-safe chars
     insert into public.prep_essays (cycle_id, student_id, target_rank, token) values (p_cycle, r.student_id, r.target, t)
       on conflict (cycle_id, student_id) do nothing;
     if p_new and p_student is not null then
@@ -138,7 +138,7 @@ returns jsonb language sql stable security definer set search_path = public as $
     join public.prep_students s on s.student_id = e.student_id
     join public.prep_cycles c on c.cycle_id = e.cycle_id
     left join public.prep_essay_questions q on q.target_rank = e.target_rank
-   where e.token = p_token and length(coalesce(p_token, '')) >= 32
+   where e.token = p_token and length(coalesce(p_token, '')) >= 8
 $$;
 revoke all on function public.prep_essay_get(text) from public;
 grant execute on function public.prep_essay_get(text) to anon, authenticated;
@@ -147,7 +147,7 @@ grant execute on function public.prep_essay_get(text) to anon, authenticated;
 create or replace function public.prep_essay_token_ok(p_token text) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.prep_essays e join public.prep_cycles c using (cycle_id)
-                  where e.token = p_token and length(coalesce(p_token, '')) >= 32 and e.status <> 'reviewed' and c.status <> 'archived')
+                  where e.token = p_token and length(coalesce(p_token, '')) >= 8 and e.status <> 'reviewed' and c.status <> 'archived')
 $$;
 revoke all on function public.prep_essay_token_ok(text) from public;
 grant execute on function public.prep_essay_token_ok(text) to anon, authenticated;
@@ -158,11 +158,11 @@ create or replace function public.prep_essay_submit(p_token text, p_body text, p
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare e public.prep_essays%rowtype; words int; b text := nullif(trim(coalesce(p_body, '')), ''); fp text; fn text; ft text;
 begin
-  select * into e from public.prep_essays where token = p_token and length(coalesce(p_token, '')) >= 32;
+  select * into e from public.prep_essays where token = p_token and length(coalesce(p_token, '')) >= 8;
   if not found then raise exception 'This link is not right. Ask your instructor for a new one.'; end if;
   if not public.prep_essay_token_ok(p_token) then raise exception 'This essay has been marked, so it can no longer be changed.'; end if;
   if b is not null and length(b) > 200000 then raise exception 'The essay is too long.'; end if;
-  if p_file_path is not null and p_file_path not like p_token || '/%' then raise exception 'That file is not from this link.'; end if;
+  if p_file_path is not null and not starts_with(p_file_path, p_token || '/') then raise exception 'That file is not from this link.'; end if;
   fp := coalesce(p_file_path, case when p_keep_file then e.file_path end);
   fn := case when p_file_path is not null then left(p_file_name, 200) when p_keep_file then e.file_name end;
   ft := case when p_file_path is not null then left(p_file_type, 100) when p_keep_file then e.file_type end;
