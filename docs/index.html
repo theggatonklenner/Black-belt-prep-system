@@ -2803,6 +2803,90 @@ function grRows() {
   return [...enrolledIds(cid)].map(id => student(id)).filter(Boolean).sort((a, b) => a.full_name.localeCompare(b.full_name))
     .map(s => { const f = grFacts(cid, s.student_id); return { ...f, st: grStatus(f) }; });
 }
+// ---- Black belt EFC booking (shared engine with the coloured-belt grading app: cb_days/cb_entries + the cb function) ----
+// EFC only books a member into a session at their own school, so a black belt grading needs one $0 EFC session per school.
+const BB_SCHOOLS = ['Marrickville', 'Sydenham', 'Concord', 'West', 'Sylvania'];
+const bbLink = tok => 'https://app.train-ama.com/b#' + tok;
+const BB_PAY_HOW = { cash: 'Cash', eftpos: 'EFTPOS', transfer: 'Bank transfer', other: 'Other' };
+let bbData = {};   // cycle_id -> { day, entries }
+function bbTargets(cid) { return [...new Set(grRows().filter(x => x.e.is_grading).map(x => x.target).filter(Boolean))]; }
+
+async function loadBbBooking(cid) {
+  const { data: days, error } = await sb.from('cb_days').select('day_id, grading_date, efc_sessions, closed, belts').eq('prep_cycle_id', cid).eq('bb', true).order('created_at', { ascending: false }).limit(1);
+  if (error) throw error;
+  const day = (days || [])[0] || null;
+  let entries = [];
+  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, full_name, belt_to, token, booked_at, paid, paid_how, efc_by_hand, result').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
+  bbData[cid] = { day, entries };
+  return bbData[cid];
+}
+
+async function renderBbBooking(c) {
+  const box = $('#grBooking'); if (!box || !canGradeRole()) return;
+  const cid = c.cycle_id;
+  let data;
+  try { data = await loadBbBooking(cid); } catch (e) { box.hidden = true; return; }   // cb tables not reachable (or test env): hide quietly
+  if (!$('#grBooking') || state.gr.cycle !== cid || state.view !== 'grading') return;   // moved on while loading
+  const { day, entries } = data, nominated = grRows().filter(x => x.e.is_grading).length;
+  if (!day && !nominated) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!day) {
+    box.innerHTML = `<h3>EFC booking</h3>
+      <p class="hint">Set up the EFC grading session so candidates can book and pay online, the same way coloured belts do. Each school needs its own $0 EFC session, because EFC only books a member at their own school.</p>
+      <button class="btn primary sm" id="bbSetup">Set up booking</button>`;
+    $('#bbSetup').onclick = () => bbCreateDay(c);
+    return;
+  }
+  const booked = entries.filter(e => e.booked_at).length, paid = entries.filter(e => e.paid).length, byHand = entries.filter(e => e.efc_by_hand).length;
+  box.innerHTML = `<div class="view-head"><h3>EFC booking</h3><button class="btn sm" id="bbSync">Sync candidates</button></div>
+    <p class="hint">${entries.length} on the day · ${booked} booked · ${paid} paid${byHand ? ` · ${byHand} to book in EFC by hand` : ''}.</p>
+    <div class="field"><span class="label">EFC session ID at each school</span>
+      <div class="grid2">${BB_SCHOOLS.map(s => `<div class="field" style="margin:0"><label>${s}</label><input type="text" class="bbSess" data-loc="${s}" value="${esc(day.efc_sessions && day.efc_sessions[s] ? day.efc_sessions[s] : '')}" autocomplete="off" placeholder="session ID"></div>`).join('')}</div>
+      <p class="hint">Make a $0 session at each school that has candidates and paste its ID. A school left blank gets flagged to book by hand.</p>
+      <div class="row"><button class="btn sm" id="bbSaveSess">Save sessions</button></div></div>
+    <ul class="list" id="bbList">${entries.length ? entries.map(bbEntryRow).join('') : '<li><div class="empty">No candidates on the day yet — put people forward for grading, then tap Sync candidates.</div></li>'}</ul>`;
+  $('#bbSync').onclick = () => bbSync(c, day);
+  $('#bbSaveSess').onclick = () => bbSaveSessions(c, day);
+  $$('#bbList [data-bblink]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(bbLink(b.dataset.bblink)); toast('Booking link copied'); } catch (e) { toast('Copy failed'); } });
+  $$('#bbList [data-bbpay]').forEach(b => b.onclick = () => bbRecordPaid(c, b.dataset.bbpay));
+}
+function bbEntryRow(e) {
+  const tags = [e.result ? tag(e.result === 'passed' ? 'ok' : '', label(e.result)) : '', e.paid ? tag('ok', 'Paid') : '',
+    e.booked_at ? (e.efc_by_hand ? tag('warn', 'Book by hand') : tag('present', 'Booked')) : tag('', 'Not booked')].filter(Boolean).join('');
+  return `<li><div class="item" style="cursor:default"><div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">${esc(e.belt_to || '')} ${tags}</div></div>
+    <div class="row"><button class="btn sm" data-bblink="${esc(e.token)}">Link</button>${!e.paid ? `<button class="btn sm" data-bbpay="${esc(e.entry_id)}">Paid</button>` : ''}</div></div></li>`;
+}
+async function bbCreateDay(c) {
+  if (!c.grading_date) return toast('Set a grading date on the cycle first.', 6000);
+  const belts = bbTargets(c.cycle_id);
+  if (!belts.length) return toast('Put at least one candidate forward for grading first.', 6000);
+  try { await run(sb.from('cb_days').insert({ bb: true, prep_cycle_id: c.cycle_id, grading_date: c.grading_date, belts, programme: 'Taekwondo', location: 'Marrickville', efc_sessions: {} }), 'Booking set up'); await renderBbBooking(c); }
+  catch (e) { toast(errMsg(e), 6000); }
+}
+async function bbSync(c, day) {
+  try { const { data, error } = await sb.rpc('cb_bb_sync', { p_day: day.day_id }); if (error) throw error; toast(`Synced ${data ?? 0} candidate${data === 1 ? '' : 's'}`); await renderBbBooking(c); }
+  catch (e) { toast(errMsg(e), 6000); }
+}
+async function bbSaveSessions(c, day) {
+  const o = {}; $$('.bbSess').forEach(i => { const v = i.value.trim(); if (v) o[i.dataset.loc] = v; });
+  try { await run(sb.from('cb_days').update({ efc_sessions: o }).eq('day_id', day.day_id), 'Sessions saved'); await renderBbBooking(c); }
+  catch (e) { toast(errMsg(e), 6000); }
+}
+async function bbRecordPaid(c, entryId) {
+  openSheet(`<div class="body">${sheetHead('How did they pay?', 'Marks them paid and books them into EFC')}
+    <div class="row" style="flex-wrap:wrap">${Object.entries(BB_PAY_HOW).map(([k, t]) => `<button class="btn" data-bbhow="${k}">${t}</button>`).join('')}</div>
+    <div class="dlg-actions"><button type="button" class="btn" data-close>Cancel</button></div></div>`);
+  $$('[data-bbhow]').forEach(b => b.onclick = async () => {
+    const how = b.dataset.bbhow; $$('[data-bbhow]').forEach(x => x.disabled = true);
+    try {
+      const { data: res, error } = await sb.functions.invoke('cb', { body: { action: 'record_payment', entry_id: entryId, how } });
+      if (error) throw new Error(error.message || error);
+      if (res && res.error) throw new Error(res.error);
+      sheet.close(); toast(res && res.byHand ? 'Paid — book this one into EFC by hand' : 'Paid & booked'); await renderBbBooking(c);
+    } catch (e) { $$('[data-bbhow]').forEach(x => x.disabled = false); toast(errMsg(e), 6000); }
+  });
+}
+
 function renderGrading() {
   const v = $('#view-grading'), G = state.gr;
   if (!G.cycle || !cycle(G.cycle)) G.cycle = (currentCycle() || state.cycles[0] || {}).cycle_id;
@@ -2819,6 +2903,7 @@ function renderGrading() {
       <div class="stat"><span class="n">${count('nominated')}</span><span class="l">Put forward</span></div>
       <div class="stat"><span class="n">${rows.filter(x => x.st === 'passed').length}</span><span class="l">Passed</span></div>
     </div>
+    <div class="card" id="grBooking" hidden></div>
     <div class="seg" role="group" aria-label="Show">${Object.entries(GR_FILTERS).map(([k, [t]]) => `<button data-grf="${k}" aria-pressed="${G.filter === k}">${t}<small>${count(k)}</small></button>`).join('')}</div>
     <input type="search" id="grSearch" placeholder="Search name or Student ID" aria-label="Search" value="${esc(G.search)}">
     <ul class="list" id="grListItems"></ul>
@@ -2832,6 +2917,7 @@ function renderGrading() {
   const gt = $('#grText'); if (gt) gt.onclick = () => openTexts(G.cycle, canText('invite') ? 'invite' : 'not_ready');
   const sb3 = $('#grSelect'); if (sb3) sb3.onclick = () => { grSel.on ? stopGrSelect() : startGrSelect(); renderGrading(); };
   renderGrList();
+  renderBbBooking(c);
 }
 function visibleGr() {
   const G = state.gr, q = G.search.toLowerCase();
