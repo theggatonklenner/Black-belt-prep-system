@@ -764,7 +764,7 @@ async function loadAll() {
   // Essays (supabase/prep-update-10.sql): questions for everyone, the essays themselves for admins and instructors
   const eq = await sb.from('prep_essay_questions').select('*');
   state.essaysReady = !eq.error; state.essayQs = eq.data || [];
-  const es = state.essaysReady && has('instructor') ? await sb.from('prep_essays').select('essay_id, cycle_id, student_id, target_rank, token, status, word_count, file_name, file_path, submitted_at, version, mark, feedback, reviewed_by, reviewed_at') : { data: [] };
+  const es = state.essaysReady && has('instructor') ? await sb.from('prep_essays').select('essay_id, cycle_id, student_id, target_rank, token, status, word_count, file_name, file_path, submitted_at, version, mark, feedback, reviewed_by, reviewed_at, late_ok') : { data: [] };
   state.essays = es.data || [];
   // Texts through GoHighLevel (supabase/prep-update-11.sql)
   const mt = await sb.from('prep_message_templates').select('*');
@@ -1434,7 +1434,9 @@ async function openEssay(cid, sid) {
       ${q && q.min_words ? `<p class="hint">At least ${q.min_words} words.</p>` : ''}</div>
     <div class="section"><h3>Their personal link</h3>
       <div class="row"><button class="btn primary sm" id="esMsg">Copy message</button><button class="btn sm" id="esLink">Copy link</button>${navigator.share ? '<button class="btn sm" id="esShare">Share</button>' : ''}${canText('essay') ? '<button class="btn sm" id="esText">Text it</button>' : ''}<button class="btn sm ghost" id="esNew">New link</button></div>
-      <p class="hint">Send it to the student or their parent. It only shows their own essay. "New link" stops the old one working.</p></div>
+      <p class="hint">Send it to the student or their parent. It only shows their own essay. "New link" stops the old one working.</p>
+      ${c.essay_due && c.status !== 'archived' && e.status !== 'reviewed' ? `<label class="check" style="margin-top:8px"><input type="checkbox" id="esLate" ${e.late_ok ? 'checked' : ''}> Let them submit after the due date (${fmt(c.essay_due, { day: 'numeric', month: 'short' })})</label>
+      <p class="hint">Just for this student. Everyone else stays closed once the date passes.</p>` : ''}</div>
     <div class="section"><h3>Handed in</h3>
       ${e.version ? `<p class="hint">${fmtTime(e.submitted_at)} · version ${e.version}${e.word_count ? ` · ${e.word_count} words` : ''}${q && q.min_words && e.word_count && e.word_count < q.min_words ? ` <span class="tag warn">Under ${q.min_words} words</span>` : ''}${essayLate(c, e) ? ' <span class="tag bad">Late</span>' : ''}</p>
         ${body ? `<div style="white-space:pre-wrap;border:1px solid var(--line);border-radius:10px;padding:12px;max-height:50vh;overflow:auto;line-height:1.55">${esc(body)}</div>` : '<p class="hint">No typed text.</p>'}
@@ -1453,6 +1455,10 @@ async function openEssay(cid, sid) {
   $('#esMsg').onclick = () => copyText(essayMsg(s0, url, c), 'Message');
   $('#esLink').onclick = () => copyText(url, 'Link');
   const et = $('#esText'); if (et) et.onclick = () => openTexts(cid, 'essay', [sid]);
+  const lt = $('#esLate'); if (lt) lt.onchange = async () => {
+    try { await run(sb.rpc('prep_essay_allow_late', { p_essay_id: e.essay_id, p_on: lt.checked }), lt.checked ? 'They can submit late now' : 'Late submission turned off'); await loadAll(); }
+    catch (er) { lt.checked = !lt.checked; toast(errMsg(er), 6000); }
+  };
   const sh = $('#esShare'); if (sh) sh.onclick = () => navigator.share({ title: 'Black belt essay', text: essayMsg(s0, url, c) }).catch(() => {});
   $('#esNew').onclick = async () => {
     if (!await ask(`Make a new link for ${s.full_name}? The old link will stop working.`, 'New link')) return;
