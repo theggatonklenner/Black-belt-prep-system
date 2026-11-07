@@ -201,6 +201,13 @@ export async function handle(req, db, env = {}, http = fetch) {
       } catch (e) { await logRow('failed', { error: String(e.message || e).slice(0, 500) }); out.failed++; }
     };
 
+    // When an enrol step is due. Default: relative to each person's invite date (joined_on + offset_days).
+    // A step anchored to 'prep_session' is a fixed date for everyone: the final prep session + offset_days
+    // (e.g. the Day 12 call is 2 days before, offset_days = -2).
+    const enrolDue = (step, joined) => step.anchor === 'prep_session'
+      ? ((cs && cs.prep_session_date) ? addDays(cs.prep_session_date, step.offset_days || 0) : null)
+      : ((step.offset_days != null) ? addDays(joined, step.offset_days) : step.send_on);
+
     for (const run of runs || []) {
       const cycle = run.cycle_id;
       const { data: cands } = await db.from('prep_overview').select('student_id, full_name, belt_rank, is_grading, grading_to, grading_fee_status').eq('cycle_id', cycle).eq('is_grading', true);
@@ -253,13 +260,13 @@ export async function handle(req, db, env = {}, http = fetch) {
             const key = c.student_id + '|' + step.code;
             if (done.has(key)) continue;
             // Enrol steps run relative to each person's invite date (joined_on): Day N = joined_on + offset_days.
-            const due = (step.offset_days != null) ? addDays(joined, step.offset_days) : step.send_on;
+            const due = enrolDue(step, joined);
             if (!due || String(due) > today || String(due) < String(joined)) continue;
             if (!timeReached(step.send_at, tnow)) continue;
             if (pausedNow) continue;
             await sendStep(step, cycle, c.student_id, vars, phone, email, needsEssay); done.add(key);
           }
-          const callDue = callStep ? ((callStep.offset_days != null) ? addDays(joined, callStep.offset_days) : callStep.send_on) : null;
+          const callDue = callStep ? enrolDue(callStep, joined) : null;
           if (callStep && callDue && String(callDue) <= today) {   // the Day 12 call, relative to the person's invite date
             const { data: ex } = await db.from('prep_calls').select('call_id').eq('cycle_id', cycle).eq('student_id', c.student_id).eq('reason', 'day12').maybeSingle();
             if (!ex) { await db.from('prep_calls').insert({ cycle_id: cycle, student_id: c.student_id, reason: 'day12', callback_on: today }); out.calls++; }
@@ -268,7 +275,7 @@ export async function handle(req, db, env = {}, http = fetch) {
           for (const step of enrolSteps) {
             const key = c.student_id + '|' + step.code;
             if (done.has(key)) continue;
-            const due = (step.offset_days != null) ? addDays(joined, step.offset_days) : step.send_on;
+            const due = enrolDue(step, joined);
             if (!due || String(due) > today || String(due) < String(joined)) continue;
             await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id: c.student_id, step_code: step.code, channel: step.channel, status: 'skipped_paid' });
             done.add(key); out.skipped++;
