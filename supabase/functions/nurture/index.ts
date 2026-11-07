@@ -79,6 +79,17 @@ export function emailHtml(subject, body) {
 </table></td></tr></table></body></html>`;
 }
 
+// 4th Dan & Beyond grading: a bespoke invitation email with its own design and its own grading day.
+// The HTML lives in the prep_nurture_steps row 'enrol_invite_4dan' (so it can be edited); here we fill the
+// fields and, when the belt needs no essay, drop the essay block delimited by <!--ESSAY--> ... <!--/ESSAY-->.
+const FOURTH_DAN_VENUE = 'AMA Sydenham';
+export const bb4thPlus = b => /^(4|5|6|7|8|9|10)(st|nd|rd|th)\s+Dan/.test(String(b || ''));
+export const stripEssay = (html, keep) => keep ? String(html || '').replace(/<!--\/?ESSAY-->/g, '') : String(html || '').replace(/<!--ESSAY-->[\s\S]*?<!--\/ESSAY-->/g, '');
+export function fill4dan(body, v, needsEssay) {
+  const map = { first_name: v.first_name, course_date: v.grading_date, venue: FOURTH_DAN_VENUE, link: v.link, essay_link: v.essay_link };
+  return stripEssay(body, needsEssay).replace(/\{(\w+)\}/g, (m, k) => (map[k] != null ? map[k] : ''));
+}
+
 export async function handle(req, db, env = {}, http = fetch) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return fail('Use POST.', 405);
@@ -102,7 +113,7 @@ export async function handle(req, db, env = {}, http = fetch) {
     return (r.contact || {}).id;
   };
   const sendSms = async (cid, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'SMS', contactId: cid, message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
-  const sendEmail = async (cid, subject, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'Email', contactId: cid, subject, html: emailHtml(subject, text), message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
+  const sendEmail = async (cid, subject, text, html) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'Email', contactId: cid, subject, html: html || emailHtml(subject, text), message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
 
   try {
     const raw = await req.text();
@@ -267,17 +278,25 @@ export async function handle(req, db, env = {}, http = fetch) {
     const callStep = (steps || []).find(s => s.track === 'enrol' && s.channel === 'call');
     const { data: tgroups } = await db.from('prep_time_groups').select('*');
     const { data: runs } = await db.from('prep_nurture_runs').select('*').eq('paused', false).not('started_at', 'is', null);
+    // The bespoke 4th Dan & Beyond invitation email (active:false, fetched on its own so the generic loop ignores it).
+    const { data: inv4 } = await db.from('prep_nurture_steps').select('subject, body').eq('code', 'enrol_invite_4dan').maybeSingle();
 
     const out = { sent: 0, skipped: 0, failed: 0, calls: 0 };
     const sendStep = async (step, cycle, student_id, vars, phone, email, needsEssay) => {
-      const text = render(step.body, vars, needsEssay), subject = step.subject ? render(step.subject, vars, needsEssay) : null;
+      // 4th Dan+ candidates get the bespoke invitation email in place of the generic Day-1 email (same log key, no double send).
+      const fourDan = step.channel === 'email' && step.code === 'enrol_d1_email' && bb4thPlus(vars.belt) && inv4 && inv4.body;
+      const html = fourDan ? fill4dan(inv4.body, vars, needsEssay) : null;
+      const text = fourDan
+        ? `Hi ${vars.first_name}, you're invited to the 4th Dan & Beyond Grading Day on ${vars.grading_date}. Enrol: ${vars.link}${needsEssay && vars.essay_link ? '  Essay: ' + vars.essay_link : ''}`
+        : render(step.body, vars, needsEssay);
+      const subject = fourDan ? (inv4.subject ? fill4dan(inv4.subject, vars, needsEssay) : '4th Dan & Beyond Grading Day') : (step.subject ? render(step.subject, vars, needsEssay) : null);
       const to = step.channel === 'email' ? email : phoneE164(phone);
       const logRow = (status, extra = {}) => db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id, step_code: step.code, channel: step.channel, status, ...extra });
       if (!to) { await logRow('failed', { error: step.channel === 'email' ? 'no email on file' : 'no mobile on file' }); out.failed++; return; }
       if (testing && !ready) { await logRow('sent', { ghl_message_id: 'test' }); out.sent++; return; }
       try {
         const cid = await contactFor({ full_name: vars.name, email, phone });
-        const id = step.channel === 'email' ? await sendEmail(cid, subject, text) : await sendSms(cid, text);
+        const id = step.channel === 'email' ? await sendEmail(cid, subject, text, html) : await sendSms(cid, text);
         await logRow('sent', { ghl_message_id: id }); out.sent++;
       } catch (e) { await logRow('failed', { error: String(e.message || e).slice(0, 500) }); out.failed++; }
     };
