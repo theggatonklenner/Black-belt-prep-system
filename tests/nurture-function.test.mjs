@@ -50,11 +50,11 @@ function reset() {
       { member_key: 'efc:M2', belt_to: '1st Dan Black Belt', token: 'tok2', day_id: 'D1' },
       { member_key: 'efc:M3', belt_to: '1st Dan Black Belt', token: 'tok3', day_id: 'D1' }
     ],
-    // Students link to EFC by reference code (efc_ref); booking entries are keyed by the EFC member id.
+    // Students link to EFC by reference code (efc_ref); booking entries are keyed by efc_members.member_key (which includes the "efc:" prefix).
     efc_members: [
-      { member_key: 'M1', efc_reference: 'AU-1' },
-      { member_key: 'M2', efc_reference: 'AU-2' },
-      { member_key: 'M3', efc_reference: 'AU-3' }
+      { member_key: 'efc:M1', efc_reference: 'AU-1' },
+      { member_key: 'efc:M2', efc_reference: 'AU-2' },
+      { member_key: 'efc:M3', efc_reference: 'AU-3' }
     ],
     prep_roles: [{ email: 'grader@ama.test', role: 'grading' }]
   };

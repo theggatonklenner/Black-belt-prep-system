@@ -3024,28 +3024,30 @@ function openBbEntry(c, entryId) {
       const btn = sheet.querySelector('[data-bba="resend"]'); if (btn) btn.disabled = true;
       toast('Sending…', 0);
       try {
-        if (s) {
-          // Linked to a student profile: send the full prep invitation, which includes their essay link.
-          const r = await sb.functions.invoke('nurture', { body: { action: 'send_one', cycle: c.cycle_id, student_id: s.student_id } });
-          if (r.error) throw new Error(r.error.message || r.error);
-          const d = r.data || {}; if (d.error) throw new Error(d.error);
-          const parts = []; if (d.sms) parts.push('SMS ' + d.sms); if (d.email) parts.push('email ' + d.email);
+        const { data: { session } } = await sb.auth.getSession();
+        if (!session) throw new Error('Sign in first.');
+        // Prefer the full prep invitation (includes the essay link). The server resolves the student from the entry's member_key.
+        const nres = await fetch(CFG.SUPABASE_URL + '/functions/v1/nurture', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action: 'send_one', cycle: c.cycle_id, student_id: s ? s.student_id : null, member_key: e.member_key }) });
+        const nd = await nres.json().catch(() => ({}));
+        const noProfile = nres.status === 404 || (nd && nd.error && /linked student/i.test(nd.error));
+        if (nres.ok && nd && !nd.error) {
+          const parts = []; if (nd.sms) parts.push('SMS ' + nd.sms); if (nd.email) parts.push('email ' + nd.email);
           toast('Invitation resent — ' + (parts.join(' · ') || 'done'), 6000);
-        } else {
+        } else if (noProfile) {
           // Not linked to a student profile: send the grading invite (no essay link available).
           const fn = (e.full_name || '').split(' ')[0];
           const link = e.token ? bbLink(e.token) : (c.invite_link || '');
           const vars = { first_name: fn, name: e.full_name, belt: e.belt_to || '', current_belt: e.belt_from || '', grading_date: day && day.grading_date ? fmt(day.grading_date, { weekday: 'long', day: 'numeric', month: 'long' }) : '', link, reason: '' };
           const tpl = msgTpl('invite') || 'Hi {first_name}, here is the invitation to grade for {belt}. Enrol and book here: {link} - AMA';
           const body = fillMsg(tpl, vars);
-          const { data: { session } } = await sb.auth.getSession();
-          if (!session) throw new Error('Sign in first.');
           const res = await fetch(CFG.SUPABASE_URL + '/functions/v1/cb', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action: 'send', kind: 'invite', items: [{ entry_id: e.entry_id, member_key: e.member_key, body }] }) });
           const d = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(d.error || 'Something went wrong.');
           const r0 = (d.results || [])[0];
           if (r0 && !r0.ok) throw new Error(r0.error || 'Not sent');
           toast(d.testing ? 'Test mode: logged, not sent' : 'Invitation resent — SMS + email (no essay link: not linked to a student profile)', 8000);
+        } else {
+          throw new Error((nd && nd.error) || 'Something went wrong.');
         }
         await renderBbBooking(c);
         if (btn) btn.disabled = false;

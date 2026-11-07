@@ -144,8 +144,15 @@ export async function handle(req, db, env = {}, http = fetch) {
       const { data: roleRows } = await db.from('prep_roles').select('role').eq('email', me);
       if (!(roleRows || []).some(r => ['admin', 'grading'].includes(r.role))) return fail('Your login cannot send invitations.', 403);
       if (!(ready || testing)) return fail('GoHighLevel is not set up yet.', 409);
-      const cycle = String(body.cycle || ''), student_id = String(body.student_id || '');
-      if (!cycle || !student_id) return fail('Missing cycle or student.');
+      const cycle = String(body.cycle || '');
+      let student_id = String(body.student_id || '');
+      // If called from a booking entry (member_key), resolve the student via efc_members (reference) -> prep_students.
+      if (!student_id && body.member_key) {
+        const { data: m } = await db.from('efc_members').select('efc_reference').eq('member_key', String(body.member_key)).maybeSingle();
+        if (m && m.efc_reference) { const { data: ps } = await db.from('prep_students').select('student_id').eq('efc_ref', m.efc_reference).maybeSingle(); student_id = (ps && ps.student_id) || ''; }
+      }
+      if (!cycle) return fail('Missing cycle.');
+      if (!student_id) return fail('No linked student profile for this person.', 404);
       const { data: s } = await db.from('prep_students').select('student_id, full_name, belt_rank, efc_ref, contact_email, contact_phone').eq('student_id', student_id).maybeSingle();
       if (!s) return fail('Student not found.', 404);
       const { data: ov } = await db.from('prep_overview').select('grading_to').eq('cycle_id', cycle).eq('student_id', student_id).maybeSingle();
@@ -154,12 +161,12 @@ export async function handle(req, db, env = {}, http = fetch) {
       const { data: tgroups } = await db.from('prep_time_groups').select('*');
       const prepTime = (tgroups || []).filter(g => (g.ranks || []).includes(target)).map(g => g.time_label).join(' and ');
       const { data: bdays } = await db.from('cb_days').select('day_id, grading_date').eq('prep_cycle_id', cycle).eq('bb', true);
-      // The booking entry is keyed by the EFC member id (efc:<member_key>); the student's efc_ref is the EFC reference code, so map it via efc_members.
+      // The booking entry's member_key equals efc_members.member_key (which already includes the "efc:" prefix); the student's efc_ref is the EFC reference code, so map via efc_members.
       let efcMemberKey = null;
       if (s.efc_ref) { const { data: m } = await db.from('efc_members').select('member_key').eq('efc_reference', s.efc_ref).maybeSingle(); efcMemberKey = m && m.member_key; }
       let ent = null, gradingYmd = null;
       if (bdays && bdays.length && efcMemberKey) {
-        const { data: ers } = await db.from('cb_entries').select('belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)).eq('member_key', 'efc:' + efcMemberKey);
+        const { data: ers } = await db.from('cb_entries').select('belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)).eq('member_key', efcMemberKey);
         ent = (ers || []).find(e => e.belt_to === target) || (ers || [])[0] || null;
         const dayBy = Object.fromEntries(bdays.map(d => [d.day_id, d]));
         gradingYmd = ent ? (dayBy[ent.day_id] || {}).grading_date : null;
@@ -287,8 +294,8 @@ export async function handle(req, db, env = {}, http = fetch) {
       const dayBy = Object.fromEntries((bdays || []).map(d => [d.day_id, d]));
       const er = (bdays && bdays.length) ? await db.from('cb_entries').select('member_key, belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)) : { data: [] };
       const entByRefRank = {};
-      for (const e of er.data || []) if (e.member_key && String(e.member_key).startsWith('efc:')) entByRefRank[e.member_key.slice(4) + '|' + e.belt_to] = e;
-      // Students link to EFC by reference code; booking entries are keyed by the EFC member id — map one to the other.
+      for (const e of er.data || []) if (e.member_key && String(e.member_key).startsWith('efc:')) entByRefRank[e.member_key + '|' + e.belt_to] = e;
+      // Students link to EFC by reference code; booking entries are keyed by efc_members.member_key — map one to the other.
       const refs = (studs || []).map(x => x.efc_ref).filter(Boolean);
       const { data: ems } = refs.length ? await db.from('efc_members').select('member_key, efc_reference').in('efc_reference', refs) : { data: [] };
       const mkByRef = Object.fromEntries((ems || []).map(m => [m.efc_reference, m.member_key]));
