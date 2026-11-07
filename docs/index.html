@@ -4163,7 +4163,7 @@ async function renderMore() {
         ${Object.entries(BB_DAY_KINDS).map(([k, t]) => `<div class="field"><label for="setBb_${k}">${esc(t)}</label><textarea id="setBb_${k}" data-bbmsg="${k}" rows="3" maxlength="1000">${esc(msgTpl(k) || BB_DAY_DEFAULTS[k])}</textarea></div>`).join('')}
       </details></div>` : ''}
       ${state.nurtureReady ? `<div class="section"><details><summary><b>Grading enrolment sequence</b> <span class="muted small">${state.nurtureSteps.length} messages</span></summary>
-        <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} (their enrolment link) {essay_link} (their own essay link, made if they need one) {prep_time}. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
+        <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} (their enrolment link) {essay_link} (their own essay link, made if they need one) {prep_time}. Each enrolment message is timed by a day number — every candidate starts their own Day 1 the day they're invited, so the sequence follows each person individually. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
         <div class="grid2">
           <div class="field"><label for="setNurDeadline">Enrolment deadline</label><input type="date" id="setNurDeadline" value="${esc(S.nurture_deadline || '')}"></div>
           <div class="field"><label for="setPrepDate">Final prep session date</label><input type="date" id="setPrepDate" value="${esc(S.prep_session_date || '')}"></div>
@@ -4179,7 +4179,7 @@ async function renderMore() {
               ${s.channel !== 'call' ? `<div class="field" style="margin:0"><label>Channel</label><select class="nurCh"><option value="sms"${s.channel === 'sms' ? ' selected' : ''}>SMS</option><option value="email"${s.channel === 'email' ? ' selected' : ''}>Email</option></select></div>` : '<div class="field" style="margin:0"><label>Channel</label><input type="text" value="Phone call" disabled></div>'}
               <div class="field" style="margin:0"><label>Time of day</label><input type="time" class="nurAt" value="${esc(String(s.send_at || '').slice(0, 5))}"></div>
             </div>
-            ${track === 'enrol' ? `<div class="field"><label>Send on</label><input type="date" class="nurOn" value="${esc(s.send_on || '')}"></div>`
+            ${track === 'enrol' ? `<div class="field"><label>Day (1 = the day they're invited)</label><input type="number" class="nurDay" min="1" step="1" value="${(s.offset_days ?? 0) + 1}"><p class="hint" style="margin:4px 0 0">Each person starts their own Day 1 when you invite them.</p></div>`
               : `<div class="grid2"><div class="field" style="margin:0"><label>Relative to</label><select class="nurAnchor"><option value="on_payment"${s.anchor === 'on_payment' ? ' selected' : ''}>When they pay</option><option value="prep_session"${s.anchor === 'prep_session' ? ' selected' : ''}>Prep session day</option><option value="grading_day"${s.anchor === 'grading_day' ? ' selected' : ''}>Grading day</option></select></div>
                 <div class="field" style="margin:0"><label>Days offset</label><input type="number" class="nurOff" step="1" value="${s.offset_days ?? 0}"></div></div>`}
             ${s.channel === 'email' ? `<div class="field"><label>Subject</label><input type="text" class="nurSubj" value="${esc(s.subject || '')}"></div>` : ''}
@@ -4251,7 +4251,7 @@ async function renderMore() {
           const code = card.dataset.nstep, s = state.nurtureSteps.find(x => x.code === code); if (!s) continue;
           const upd = { active: card.querySelector('.nurAct').checked, send_at: card.querySelector('.nurAt').value || '10:00', updated_at: new Date().toISOString() };
           const ch = card.querySelector('.nurCh'); if (ch) upd.channel = ch.value;
-          if (s.track === 'enrol') { const on = card.querySelector('.nurOn'); upd.send_on = (on && on.value) ? on.value : null; }
+          if (s.track === 'enrol') { const dn = card.querySelector('.nurDay'); upd.offset_days = Math.max(0, Math.trunc((+((dn && dn.value) || 1)) - 1)); upd.send_on = null; }
           else { const a = card.querySelector('.nurAnchor'), o = card.querySelector('.nurOff'); if (a) upd.anchor = a.value; if (o) upd.offset_days = Math.trunc(+o.value || 0); }
           const subj = card.querySelector('.nurSubj'); if (subj) upd.subject = subj.value.trim() || null;
           const bod = card.querySelector('.nurBody'); if (bod) { if (!bod.value.trim()) throw new Error(`${s.label}: the message can't be empty.`); upd.body = bod.value; }

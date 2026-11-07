@@ -252,12 +252,15 @@ export async function handle(req, db, env = {}, http = fetch) {
           for (const step of enrolSteps) {
             const key = c.student_id + '|' + step.code;
             if (done.has(key)) continue;
-            if (!step.send_on || String(step.send_on) > today || String(step.send_on) < String(joined)) continue;
+            // Enrol steps run relative to each person's invite date (joined_on): Day N = joined_on + offset_days.
+            const due = (step.offset_days != null) ? addDays(joined, step.offset_days) : step.send_on;
+            if (!due || String(due) > today || String(due) < String(joined)) continue;
             if (!timeReached(step.send_at, tnow)) continue;
             if (pausedNow) continue;
             await sendStep(step, cycle, c.student_id, vars, phone, email, needsEssay); done.add(key);
           }
-          if (callStep && callStep.send_on && String(callStep.send_on) <= today) {   // the call list is everyone still unpaid, regardless of when they joined
+          const callDue = callStep ? ((callStep.offset_days != null) ? addDays(joined, callStep.offset_days) : callStep.send_on) : null;
+          if (callStep && callDue && String(callDue) <= today) {   // the Day 12 call, relative to the person's invite date
             const { data: ex } = await db.from('prep_calls').select('call_id').eq('cycle_id', cycle).eq('student_id', c.student_id).eq('reason', 'day12').maybeSingle();
             if (!ex) { await db.from('prep_calls').insert({ cycle_id: cycle, student_id: c.student_id, reason: 'day12', callback_on: today }); out.calls++; }
           }
@@ -265,7 +268,8 @@ export async function handle(req, db, env = {}, http = fetch) {
           for (const step of enrolSteps) {
             const key = c.student_id + '|' + step.code;
             if (done.has(key)) continue;
-            if (!step.send_on || String(step.send_on) > today || String(step.send_on) < String(joined)) continue;
+            const due = (step.offset_days != null) ? addDays(joined, step.offset_days) : step.send_on;
+            if (!due || String(due) > today || String(due) < String(joined)) continue;
             await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id: c.student_id, step_code: step.code, channel: step.channel, status: 'skipped_paid' });
             done.add(key); out.skipped++;
           }
