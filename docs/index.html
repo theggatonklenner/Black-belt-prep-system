@@ -2819,25 +2819,29 @@ function bbDetailFields(c, day) {
   const defBelts = day && day.belts && day.belts.length ? day.belts : bbTargets(c.cycle_id);
   const date = day ? (day.grading_date || '') : (c.grading_date || '');
   const time = day && day.start_time ? String(day.start_time).slice(0, 5) : '';
+  const schools = (day && day.schools && day.schools.length) ? day.schools : BB_SCHOOLS;
   return `<div class="grid2">
       <div class="field"><label for="bbDate">Date</label><input type="date" id="bbDate" value="${esc(date)}"></div>
       <div class="field"><label for="bbTime">Starts</label><input type="time" id="bbTime" value="${esc(time)}"></div></div>
+    <div class="field"><span class="label">Schools / venues</span>
+      <div class="checklist">${BB_SCHOOLS.map(s => `<label class="check"><input type="checkbox" class="bbSchool" value="${esc(s)}" ${schools.includes(s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div>
+      <p class="hint">Where the grading runs. Each school you tick gets its own session (and the candidates book their own school's).</p></div>
     <div class="field"><span class="label">Belts it's for</span>
       <div class="checklist" style="max-height:230px;overflow:auto">${[...BB_RANKS, ...defBelts.filter(b => !BB_RANKS.includes(b))].map(r => `<label class="check"><input type="checkbox" class="bbBelt" value="${esc(r)}" ${defBelts.includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('')}</div></div>`;
 }
-function bbReadDetails() { return { grading_date: $('#bbDate').value || null, start_time: $('#bbTime').value || null, belts: $$('.bbBelt:checked').map(i => i.value) }; }
+function bbReadDetails() { return { grading_date: $('#bbDate').value || null, start_time: $('#bbTime').value || null, belts: $$('.bbBelt:checked').map(i => i.value), schools: $$('.bbSchool:checked').map(i => i.value) }; }
 
 async function loadBbBooking(cid) {
   const { data: days, error } = await sb.from('cb_days').select('day_id, grading_date, start_time, efc_sessions, efc_school_belt_sessions, belt_times, closed, belts, schools').eq('prep_cycle_id', cid).eq('bb', true).order('grading_date', { ascending: true });
   if (error) throw error;
   const list = days || [];
-  const prev = bbData[cid] && bbData[cid].sel;
+  const prev = bbData[cid] && bbData[cid].sel, creating = bbData[cid] && bbData[cid].creating;
   const day = list.find(d => d.day_id === prev) || list[0] || null;   // keep the chosen day across re-renders
   let entries = [];
   if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_to, token, booked_at, paid, paid_how, efc_by_hand, result').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
   const tokens = {};   // efc_ref -> booking token, so each candidate's invite text can carry their own link
   for (const e of entries) if (e.member_key && e.member_key.startsWith('efc:') && e.token) tokens[e.member_key.slice(4)] = e.token;
-  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens };
+  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, creating };
   return bbData[cid];
 }
 
@@ -2849,12 +2853,13 @@ async function renderBbBooking(c) {
   if (!$('#grBooking') || state.gr.cycle !== cid || state.view !== 'grading') return;   // moved on while loading
   const { days, day, entries } = data;
   box.hidden = false;   // always available to grading staff, so the day can be set up before anyone is put forward
-  if (!day) {
-    box.innerHTML = `<h3>EFC booking</h3>
-      <p class="hint">Set up the grading session so candidates can book and pay online, the same way coloured belts do. Pick the belts, date and time, then (after setting up) paste a $0 EFC session ID for each rank at each school.</p>
+  if (!day || data.creating) {
+    box.innerHTML = `<div class="view-head"><h3>${day ? 'New grading day' : 'EFC booking'}</h3>${days.length ? '<button class="btn sm" id="bbCancelNew">Cancel</button>' : ''}</div>
+      <p class="hint">Set up a grading day so candidates can book and pay online. Pick the date, time, schools and belts; after creating, paste a $0 EFC session for each rank at each school (and a start time per rank if it runs in blocks).</p>
       ${bbDetailFields(c, null)}
-      <button class="btn primary sm" id="bbSetup">Set up booking</button>`;
+      <button class="btn primary sm" id="bbSetup">Create grading day</button>`;
     $('#bbSetup').onclick = () => bbCreateDay(c);
+    if ($('#bbCancelNew')) $('#bbCancelNew').onclick = () => { bbData[cid].creating = false; renderBbBooking(c); };
     return;
   }
   const booked = entries.filter(e => e.booked_at).length, paid = entries.filter(e => e.paid).length, byHand = entries.filter(e => e.efc_by_hand).length;
@@ -2870,7 +2875,7 @@ async function renderBbBooking(c) {
       ${venues.map(v => `<details class="bbVenue" style="margin:6px 0"><summary>${esc(v)}</summary>
         <div class="grid2" style="margin-top:6px">${(day.belts || []).map(b => `<div class="field" style="margin:0"><label>${esc(b)}</label><input type="text" class="bbSB" data-loc="${esc(v)}" data-belt="${esc(b)}" value="${esc(sbs[v] && sbs[v][b] ? sbs[v][b] : '')}" autocomplete="off" placeholder="session ID"></div>`).join('')}</div>
       </details>`).join('')}</div>`;
-  box.innerHTML = `<div class="view-head"><h3>EFC booking</h3><button class="btn sm" id="bbSync">Sync candidates</button></div>
+  box.innerHTML = `<div class="view-head"><h3>EFC booking</h3><div class="row" style="gap:6px"><button class="btn sm" id="bbNew">New day</button><button class="btn sm" id="bbSync">Sync candidates</button></div></div>
     ${picker}
     <p class="hint">${entries.length} on the day · ${booked} booked · ${paid} paid${byHand ? ` · ${byHand} to book in EFC by hand` : ''}.</p>
     ${bbDetailFields(c, day)}
@@ -2879,22 +2884,30 @@ async function renderBbBooking(c) {
     <div class="row"><button class="btn primary sm" id="bbSaveDay">Save</button></div>
     <ul class="list" id="bbList">${entries.length ? entries.map(bbEntryRow).join('') : '<li><div class="empty">No candidates on the day yet — put people forward for grading, then tap Sync candidates.</div></li>'}</ul>`;
   $$('[data-bbday]').forEach(b => b.onclick = () => { bbData[cid].sel = b.dataset.bbday; renderBbBooking(c); });
+  $('#bbNew').onclick = () => { bbData[cid].creating = true; renderBbBooking(c); };
   $('#bbSync').onclick = () => bbSync(c, day);
   $('#bbSaveDay').onclick = () => bbSaveDay(c, day);
   $$('#bbList [data-bblink]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(bbLink(b.dataset.bblink)); toast('Booking link copied'); } catch (e) { toast('Copy failed'); } });
   $$('#bbList [data-bbpay]').forEach(b => b.onclick = () => bbRecordPaid(c, b.dataset.bbpay));
+  $$('#bbList [data-bbremove]').forEach(b => b.onclick = () => bbRemoveEntry(c, b.dataset.bbremove, b.dataset.bbname));
 }
 function bbEntryRow(e) {
   const tags = [e.result ? tag(e.result === 'passed' ? 'ok' : '', label(e.result)) : '', e.paid ? tag('ok', 'Paid') : '',
     e.booked_at ? (e.efc_by_hand ? tag('warn', 'Book by hand') : tag('present', 'Booked')) : tag('', 'Not booked')].filter(Boolean).join('');
   return `<li><div class="item" style="cursor:default"><div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">${esc(e.belt_to || '')} ${tags}</div></div>
-    <div class="row"><button class="btn sm" data-bblink="${esc(e.token)}">Link</button>${!e.paid ? `<button class="btn sm" data-bbpay="${esc(e.entry_id)}">Paid</button>` : ''}</div></div></li>`;
+    <div class="row"><button class="btn sm" data-bblink="${esc(e.token)}">Link</button>${!e.paid ? `<button class="btn sm" data-bbpay="${esc(e.entry_id)}">Paid</button>` : ''}<button class="btn sm danger" data-bbremove="${esc(e.entry_id)}" data-bbname="${esc(e.full_name)}">Remove</button></div></div></li>`;
 }
 async function bbCreateDay(c) {
   const d = bbReadDetails();
   if (!d.grading_date) return toast('Pick a date first.', 6000);
   if (!d.belts.length) return toast('Tick at least one belt.', 6000);
-  try { await run(sb.from('cb_days').insert({ bb: true, prep_cycle_id: c.cycle_id, grading_date: d.grading_date, start_time: d.start_time, belts: d.belts, programme: 'Taekwondo', location: 'Marrickville', efc_sessions: {}, efc_school_belt_sessions: {} }), 'Booking set up'); await renderBbBooking(c); }
+  const loc = (d.schools && d.schools[0]) || 'Marrickville';
+  try {
+    const r = await run(sb.from('cb_days').insert({ bb: true, prep_cycle_id: c.cycle_id, grading_date: d.grading_date, start_time: d.start_time, belts: d.belts, schools: d.schools && d.schools.length ? d.schools : null, programme: 'Taekwondo', location: loc, efc_sessions: {}, efc_school_belt_sessions: {}, belt_times: {} }).select('day_id'), 'Grading day created');
+    if (!bbData[c.cycle_id]) bbData[c.cycle_id] = {};
+    bbData[c.cycle_id].creating = false; bbData[c.cycle_id].sel = (r && r[0]) ? r[0].day_id : null;
+    await renderBbBooking(c);
+  }
   catch (e) { toast(errMsg(e), 6000); }
 }
 async function bbSync(c, day) {
@@ -2907,7 +2920,7 @@ async function bbSaveDay(c, day) {
   if (!d.belts.length) return toast('Tick at least one belt.', 6000);
   const sbo = {}; $$('.bbSB').forEach(i => { const v = i.value.trim(); if (v) (sbo[i.dataset.loc] = sbo[i.dataset.loc] || {})[i.dataset.belt] = v; });
   const bto = {}; $$('.bbTime').forEach(i => { const v = i.value.trim(); if (v) bto[i.dataset.belt] = v; });
-  try { await run(sb.from('cb_days').update({ grading_date: d.grading_date, start_time: d.start_time, belts: d.belts, efc_school_belt_sessions: sbo, belt_times: bto }).eq('day_id', day.day_id), 'Saved'); await renderBbBooking(c); }
+  try { await run(sb.from('cb_days').update({ grading_date: d.grading_date, start_time: d.start_time, belts: d.belts, schools: d.schools && d.schools.length ? d.schools : null, efc_school_belt_sessions: sbo, belt_times: bto }).eq('day_id', day.day_id), 'Saved'); await renderBbBooking(c); }
   catch (e) { toast(errMsg(e), 6000); }
 }
 async function bbRecordPaid(c, entryId) {
@@ -2923,6 +2936,18 @@ async function bbRecordPaid(c, entryId) {
       sheet.close(); toast(res && res.byHand ? 'Paid — book this one into EFC by hand' : 'Paid & booked'); await renderBbBooking(c);
     } catch (e) { $$('[data-bbhow]').forEach(x => x.disabled = false); toast(errMsg(e), 6000); }
   });
+}
+async function bbRemoveEntry(c, entryId, name) {
+  const e = ((bbData[c.cycle_id] && bbData[c.cycle_id].entries) || []).find(x => x.entry_id === entryId);
+  const warn = e && (e.booked_at || e.paid) ? `<p class="hint">They're already ${e.paid ? 'marked paid' : 'booked'}. Removing them here only takes them off this list &mdash; if they were booked into EFC, remove them there by hand too.</p>` : '';
+  openSheet(`<div class="body">${sheetHead('Remove from the grading day?', esc(name || 'this candidate'))}
+    ${warn}
+    <div class="dlg-actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn danger" id="bbRemoveGo">Remove</button></div></div>`);
+  $('#bbRemoveGo').onclick = async () => {
+    $('#bbRemoveGo').disabled = true;
+    try { await run(sb.from('cb_entries').delete().eq('entry_id', entryId), 'Removed from the day'); sheet.close(); await renderBbBooking(c); }
+    catch (err) { $('#bbRemoveGo').disabled = false; toast(errMsg(err), 6000); }
+  };
 }
 
 function renderGrading() {
