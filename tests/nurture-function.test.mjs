@@ -128,6 +128,12 @@ ok(sentSms().some(c => c.body.message.includes('prep 10:30am to 12:30pm')), '...
 // ---- D: late joiner skips past steps ----
 ok(!logFor('S3', 'enrol_d1_sms'), 'a late joiner (joined after Day 1) is not back-sent Day 1');
 
+// ---- D2: paid candidates still receive the enrolment emails (only the SMS nudge stops) ----
+reset();
+await run('2026-11-08T08:30:00Z');   // Sydney 2026-11-08 19:30 — enrol email time (19:00) reached
+ok(logFor('S2', 'enrol_d1_sms') && logFor('S2', 'enrol_d1_sms').status === 'skipped_paid', 'a paid candidate still skips the enrolment SMS');
+ok(logFor('S2', 'enrol_d3_email') && logFor('S2', 'enrol_d3_email').status === 'sent', '...but still receives the enrolment email');
+
 // ---- E: Day 12 makes a call row for the unpaid ----
 reset();
 await run('2026-11-19T22:30:00Z');   // Sydney 2026-11-20 09:30 — Day 12 has passed its 09:00

@@ -362,8 +362,14 @@ export async function handle(req, db, env = {}, http = fetch) {
             if (done.has(key)) continue;
             const due = enrolDue(step, joined);
             if (!due || String(due) > today || String(due) < String(joined)) continue;
-            await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id: c.student_id, step_code: step.code, channel: step.channel, status: 'skipped_paid' });
-            done.add(key); out.skipped++;
+            // Paid people still get the enrolment EMAILS (invitation + info, with their links); only the payment-nudge SMS stops once paid.
+            if (step.channel === 'email') {
+              if (!timeReached(step.send_at, tnow)) continue;
+              await sendStep(step, cycle, c.student_id, vars, phone, email, needsEssay); done.add(key);
+            } else {
+              await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id: c.student_id, step_code: step.code, channel: step.channel, status: 'skipped_paid' });
+              done.add(key); out.skipped++;
+            }
           }
           for (const step of bookedSteps) {
             const key = c.student_id + '|' + step.code;
