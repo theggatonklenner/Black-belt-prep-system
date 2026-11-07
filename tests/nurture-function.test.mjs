@@ -9,7 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const tmp = join(mkdtempSync(join(tmpdir(), 'nur-')), 'nur.mjs');
 writeFileSync(tmp, readFileSync(join(here, '../supabase/functions/nurture/index.ts'), 'utf8'));
 const mod = await import(pathToFileURL(tmp).href);
-const { handle, render, addDays, longDate } = mod;
+const { handle, render, addDays, longDate, emailHtml } = mod;
 
 let passed = 0, failed = 0;
 const ok = (c, m) => { if (c) { passed++; console.log('  pass  ' + m); } else { failed++; console.log('  FAIL  ' + m); } };
@@ -94,6 +94,9 @@ ok(render('Ready.{essay_bullet}\nEnd', { first_name: 'Sam' }, true).includes('- 
 ok(!render('Ready.{essay_bullet}\nEnd', { first_name: 'Sam' }, false).includes('Essay'), 'essay bullet hidden when no essay needed');
 ok(addDays('2026-12-05', -2) === '2026-12-03', 'addDays works');
 ok(longDate('2026-12-05') === 'Saturday 5 December', 'longDate reads nicely');
+const eh = emailHtml('Booked in', 'Hi,\n\nEnrol here: https://app.train-ama.com/b#tok\n\n- One\n- Two');
+ok(/AUSTRALIAN MARTIAL ARTS ACADEMY/.test(eh) && /MARRICKVILLE &middot; SYDENHAM/.test(eh) && /Booked in/.test(eh), 'emailHtml wraps the message in the AMA branded layout');
+ok(eh.includes('<a href="https://app.train-ama.com/b#tok"') && eh.includes('&#8226;</td>'), '...links are clickable and - lines become bullets');
 
 // ---- A: unpaid candidate gets the day's SMS ----
 console.log('\nThe scheduled run');

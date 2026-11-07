@@ -39,7 +39,41 @@ export function render(tpl, v, needsEssay) {
   out = out.replace(/\{(\w+)\}/g, (m, k) => (v[k] != null ? v[k] : ''));
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
-const nl2br = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(/\n/g, '<br>');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const autolink = s => s.replace(/(https?:\/\/[^\s<]+)/g, u => `<a href="${u}" style="color:#0B6A35;">${u}</a>`);
+const LOGO = 'https://www.australianmartialarts.com.au/wp-content/uploads/2019/12/logo1.png';
+const HERO = 'https://www.australianmartialarts.com.au/wp-content/uploads/2026/09/Marrickville-Martial-Arts-Students-breaking-a-board-with-instructor.png';
+// A branded AMA email: black header with the logo, the hero image, the message body, and the schools footer.
+export function emailHtml(subject, body) {
+  const blocks = String(body || '').split(/\n{2,}/).map(block => {
+    const lines = block.split('\n');
+    if (lines.length && lines.every(l => /^\s*-\s+/.test(l))) {
+      return '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px;">' + lines.map(l => `<tr><td valign="top" style="color:#0B6A35;font-weight:bold;padding:2px 10px 2px 0;font-family:Arial,Helvetica,sans-serif;">&#8226;</td><td style="font-size:16px;line-height:1.55;color:#2B2B2B;padding:2px 0;font-family:Arial,Helvetica,sans-serif;">${autolink(esc(l.replace(/^\s*-\s+/, '')))}</td></tr>`).join('') + '</table>';
+    }
+    return `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#2B2B2B;font-family:Arial,Helvetica,sans-serif;">${autolink(esc(block)).replace(/\n/g, '<br>')}</p>`;
+  }).join('');
+  const pre = String(body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="x-apple-disable-message-reformatting"><title>${esc(subject)}</title>
+<style>@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@600;700&display=swap');body{margin:0;padding:0;background:#E9E6DE;}a{color:#0B6A35;}@media (max-width:620px){.wrap{width:100%!important;}.pad{padding-left:24px!important;padding-right:24px!important;}.hero-title{font-size:34px!important;}}</style></head>
+<body style="margin:0;padding:0;background:#E9E6DE;">
+<div style="display:none;max-height:0;overflow:hidden;">${esc(pre)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#E9E6DE;"><tr><td align="center" style="padding:20px 10px;">
+<table role="presentation" class="wrap" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;background:#FFFFFF;">
+  <tr><td align="center" style="background:#0E0E0E;padding:26px 40px 22px;">
+    <img src="${LOGO}" width="72" alt="Australian Martial Arts Academy" style="display:block;width:72px;height:auto;border:0;">
+    <div style="font-family:Oswald,'Arial Narrow',Arial,sans-serif;font-weight:600;font-size:15px;letter-spacing:4px;color:#FFFFFF;padding-top:12px;">AUSTRALIAN MARTIAL ARTS ACADEMY</div>
+    <div style="font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:10px;letter-spacing:3px;color:#FFD200;padding-top:6px;">SYDNEY &middot; SINCE 1982</div></td></tr>
+  <tr><td style="padding:0;"><img src="${HERO}" width="600" alt="A student breaking a board with her instructor at AMA" style="display:block;width:100%;max-width:600px;height:auto;border:0;"></td></tr>
+  ${subject ? `<tr><td class="pad" style="background:#0E0E0E;padding:26px 40px 30px;">
+    <div style="font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:12px;letter-spacing:3px;color:#FFD200;">AUSTRALIAN MARTIAL ARTS</div>
+    <div class="hero-title" style="font-family:Oswald,'Arial Narrow',Arial,sans-serif;font-weight:700;font-size:38px;line-height:1.05;text-transform:uppercase;color:#FFFFFF;padding-top:10px;">${esc(subject)}</div></td></tr>` : ''}
+  <tr><td class="pad" style="padding:34px 40px 8px;">${blocks}</td></tr>
+  <tr><td class="pad" style="background:#0E0E0E;padding:30px 40px;font-family:Arial,Helvetica,sans-serif;">
+    <div style="font-family:Oswald,'Arial Narrow',Arial,sans-serif;font-size:13px;letter-spacing:3px;color:#FFD200;">MARRICKVILLE &middot; SYDENHAM &middot; CONCORD &middot; AUBURN &middot; SYLVANIA</div>
+    <div style="height:1px;background:#2A2A2A;margin:16px 0;line-height:1px;font-size:1px;">&nbsp;</div>
+    <div style="font-size:11px;line-height:1.6;color:#8A8A8A;"><a href="https://www.australianmartialarts.com.au" style="color:#8A8A8A;">australianmartialarts.com.au</a> &middot; 02 9569 1943<br>You're receiving this about your child's black belt grading at Australian Martial Arts Academy.</div></td></tr>
+</table></td></tr></table></body></html>`;
+}
 
 export async function handle(req, db, env = {}, http = fetch) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -64,7 +98,7 @@ export async function handle(req, db, env = {}, http = fetch) {
     return (r.contact || {}).id;
   };
   const sendSms = async (cid, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'SMS', contactId: cid, message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
-  const sendEmail = async (cid, subject, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'Email', contactId: cid, subject, html: nl2br(text), message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
+  const sendEmail = async (cid, subject, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'Email', contactId: cid, subject, html: emailHtml(subject, text), message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
 
   try {
     const raw = await req.text();
