@@ -2802,8 +2802,9 @@ function grStatus(f) {
   if (f.g && f.g.eligibility_decision === 'not_eligible') return 'not_eligible';
   return 'pending';
 }
-const GR_FILTERS = { decide: ['To decide', st => st === 'pending'], eligible: ['Eligible', st => st === 'eligible'], nominated: ['Put forward', st => st === 'nominated'],
-  not_eligible: ['Not eligible', st => st === 'not_eligible'], results: ['Results', st => ['passed', 'unsuccessful', 'deferred'].includes(st)], all: ['All', () => true] };
+const GR_FILTERS = { decide: ['To decide', x => x.st === 'pending'], eligible: ['Eligible', x => x.st === 'eligible'], nominated: ['Put forward', x => x.st === 'nominated'],
+  not_ready: ['Not ready', x => ['not_ready', 'needs_preparation'].includes((x.r || {}).status)],
+  not_eligible: ['Not eligible', x => x.st === 'not_eligible'], results: ['Results', x => ['passed', 'unsuccessful', 'deferred'].includes(x.st)], all: ['All', () => true] };
 
 function grRows() {
   const cid = state.gr.cycle;
@@ -3217,7 +3218,7 @@ function renderGrading() {
   if (!G.cycle || !cycle(G.cycle)) G.cycle = (currentCycle() || state.cycles[0] || {}).cycle_id;
   if (!state.cycles.length) { v.innerHTML = `${backToMore()}<div class="view-head"><h2>Grading</h2></div><div class="card empty">No preparation cycles yet.</div>`; wireBack(); return; }
   if (!state.gradingReady) { v.innerHTML = `${backToMore()}<div class="view-head"><h2>Grading</h2></div><div class="card">Run supabase/prep-update-04.sql in Supabase to use grading.</div>`; wireBack(); return; }
-  const c = cycle(G.cycle), rows = grRows(), count = k => rows.filter(x => GR_FILTERS[k][1](x.st)).length;
+  const c = cycle(G.cycle), rows = grRows(), count = k => rows.filter(x => GR_FILTERS[k][1](x)).length;
   const keepFocus = document.activeElement && document.activeElement.id === 'grSearch';
   v.innerHTML = `${backToMore()}<div class="view-head"><h2>Grading</h2><div class="row">${canGradeRole() && rows.length ? `<button class="btn sm" id="grSelect">${grSel.on ? 'Cancel' : 'Select'}</button>` : ''}${state.textsReady && Object.keys(MSG_KINDS).some(canText) ? '<button class="btn sm" id="grText">Text families</button>' : ''}<button class="btn primary sm" id="grList">Grading list</button></div></div>
     <div class="field"><label for="grCycle">Preparation cycle</label><select id="grCycle">${state.cycles.map(x => `<option value="${x.cycle_id}"${x.cycle_id === G.cycle ? ' selected' : ''}>${esc(x.name)}${x.status === 'active' ? ' (active)' : ` (${label(x.status).toLowerCase()})`}</option>`).join('')}</select></div>
@@ -3248,7 +3249,7 @@ function renderGrading() {
 }
 function visibleGr() {
   const G = state.gr, q = G.search.toLowerCase();
-  return grRows().filter(x => GR_FILTERS[G.filter][1](x.st) && (!q || x.s.full_name.toLowerCase().includes(q) || x.s.student_id.toLowerCase().includes(q)));
+  return grRows().filter(x => GR_FILTERS[G.filter][1](x) && (!q || x.s.full_name.toLowerCase().includes(q) || x.s.student_id.toLowerCase().includes(q)));
 }
 function renderGrList() {
   const list = visibleGr(), sess = cycleSessions(state.gr.cycle).length;
@@ -3258,7 +3259,7 @@ function renderGrList() {
       <div class="main"><div class="name">${esc(x.s.full_name)}</div>
         <div class="meta">${esc([`${x.s.belt_rank || 'No belt'} → ${x.target || '?'}`, danMeta(x.s)].filter(Boolean).join(' · '))}</div>
         <div class="meta">${x.sum.attended ?? 0}/${sess} attended · sign-off ${x.sum.signoff_status === 'present' ? '✓' : '✗'} · ${esc(label(x.r.status || 'not_assessed'))}</div></div>
-      <span class="tag ${ST[x.st][0]}">${ST[x.st][1]}</span></button></li>`).join('')
+      <span style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;align-items:center">${['not_ready', 'needs_preparation'].includes((x.r || {}).status) ? `<span class="tag ${x.r.status === 'not_ready' ? 'bad' : 'warn'}">${x.r.status === 'not_ready' ? 'Not ready' : 'Needs prep'}</span>` : ''}<span class="tag ${ST[x.st][0]}">${ST[x.st][1]}</span></span></button></li>`).join('')
     : `<li><div class="empty">${grRows().length ? 'No one here.' : 'No students in this cycle.'}</div></li>`;
   $$('#grListItems [data-gr]').forEach(b => b.onclick = () => {
     const id = b.dataset.gr;
@@ -3319,8 +3320,8 @@ function openGrading(cid, sid) {
           <div class="row"><button type="submit" class="btn" id="grNotSave">Mark not eligible</button></div></form></details>` : ''}`}
     </div>` : ''}
     ${edit && f.e.is_grading ? `<div class="section"><h3>Invitation</h3>
-      <p class="hint">Resends the grading enrolment invitation — SMS and the branded email, with their enrolment link and their essay link (made if they need one).</p>
-      <div class="row"><button class="btn" id="grResend">Resend invite</button> <span class="hint grow" id="grResendMsg"></span></div>
+      <p class="hint">Sends the grading enrolment invitation — SMS and the branded email, with their enrolment link and their essay link (made if they need one). Send it again any time to re-send.</p>
+      <div class="row"><button class="btn primary" id="grResend">Send invite</button> <span class="hint grow" id="grResendMsg"></span></div>
     </div>` : ''}
     ${edit && f.e.is_grading ? `<div class="section"><h3>Result</h3>
       <div class="seg" role="group" aria-label="Result">${['passed', 'unsuccessful', 'deferred'].map(r => `<button data-res="${r}" aria-pressed="${f.g && f.g.result === r}">${label(r)}</button>`).join('')}</div>
