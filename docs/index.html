@@ -2803,6 +2803,7 @@ function grStatus(f) {
   return 'pending';
 }
 const GR_FILTERS = { decide: ['To decide', x => x.st === 'pending'], eligible: ['Eligible', x => x.st === 'eligible'], nominated: ['Put forward', x => x.st === 'nominated'],
+  ready: ['Ready', x => (x.r || {}).status === 'ready'],
   not_ready: ['Not ready', x => ['not_ready', 'needs_preparation'].includes((x.r || {}).status)],
   not_eligible: ['Not eligible', x => x.st === 'not_eligible'], results: ['Results', x => ['passed', 'unsuccessful', 'deferred'].includes(x.st)], all: ['All', () => true] };
 
@@ -3259,7 +3260,7 @@ function renderGrList() {
       <div class="main"><div class="name">${esc(x.s.full_name)}</div>
         <div class="meta">${esc([`${x.s.belt_rank || 'No belt'} → ${x.target || '?'}`, danMeta(x.s)].filter(Boolean).join(' · '))}</div>
         <div class="meta">${x.sum.attended ?? 0}/${sess} attended · sign-off ${x.sum.signoff_status === 'present' ? '✓' : '✗'} · ${esc(label(x.r.status || 'not_assessed'))}</div></div>
-      <span style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;align-items:center">${['not_ready', 'needs_preparation'].includes((x.r || {}).status) ? `<span class="tag ${x.r.status === 'not_ready' ? 'bad' : 'warn'}">${x.r.status === 'not_ready' ? 'Not ready' : 'Needs prep'}</span>` : ''}<span class="tag ${ST[x.st][0]}">${ST[x.st][1]}</span></span></button></li>`).join('')
+      <span style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;align-items:center">${(() => { const rs = (x.r || {}).status; if (rs === 'ready') return '<span class="tag ok">Ready</span>'; if (rs === 'not_ready') return '<span class="tag bad">Not ready</span>'; if (rs === 'needs_preparation') return '<span class="tag warn">Needs prep</span>'; return ''; })()}<span class="tag ${ST[x.st][0]}">${ST[x.st][1]}</span></span></button></li>`).join('')
     : `<li><div class="empty">${grRows().length ? 'No one here.' : 'No students in this cycle.'}</div></li>`;
   $$('#grListItems [data-gr]').forEach(b => b.onclick = () => {
     const id = b.dataset.gr;
