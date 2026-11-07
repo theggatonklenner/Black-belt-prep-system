@@ -3285,6 +3285,10 @@ function openGrading(cid, sid) {
           <div class="field"><label for="grNoReason">Reason</label><input type="text" id="grNoReason" value=""></div>
           <div class="row"><button type="submit" class="btn" id="grNotSave">Mark not eligible</button></div></form></details>` : ''}`}
     </div>` : ''}
+    ${edit && f.e.is_grading ? `<div class="section"><h3>Invitation</h3>
+      <p class="hint">Resends the grading enrolment invitation — SMS and the branded email, with their enrolment link and their essay link (made if they need one).</p>
+      <div class="row"><button class="btn" id="grResend">Resend invite</button> <span class="hint grow" id="grResendMsg"></span></div>
+    </div>` : ''}
     ${edit && f.e.is_grading ? `<div class="section"><h3>Result</h3>
       <div class="seg" role="group" aria-label="Result">${['passed', 'unsuccessful', 'deferred'].map(r => `<button data-res="${r}" aria-pressed="${f.g && f.g.result === r}">${label(r)}</button>`).join('')}</div>
       ${f.g && f.g.result ? '<button class="btn sm ghost" data-res="">Clear result</button>' : ''}
@@ -3317,6 +3321,18 @@ function openGrading(cid, sid) {
   sheet.querySelectorAll('[data-res]').forEach(b => b.onclick = async () => {
     try { await recordResult(cid, sid, b.dataset.res || null); again(b.dataset.res ? `Result: ${label(b.dataset.res)}` : 'Result cleared'); } catch (er) { fail(er); }
   });
+  const rs = $('#grResend'); if (rs) rs.onclick = async () => {
+    if (!await ask(`Resend the grading invitation to ${f.s.full_name}? This sends the SMS and the email.`, 'Resend')) return;
+    rs.disabled = true; const m = $('#grResendMsg'); if (m) m.textContent = 'Sending…';
+    try {
+      const r = await sb.functions.invoke('nurture', { body: { action: 'send_one', cycle: cid, student_id: sid } });
+      if (r.error) throw new Error(r.error.message || r.error);
+      const d = r.data || {}; if (d.error) throw new Error(d.error);
+      const parts = []; if (d.sms) parts.push('SMS ' + d.sms); if (d.email) parts.push('email ' + d.email);
+      if (m) m.textContent = parts.join(' · ') || 'Sent';
+      toast('Invitation resent'); rs.disabled = false;
+    } catch (e) { rs.disabled = false; if (m) m.textContent = ''; toast(errMsg(e), 7000); }
+  };
 }
 
 // Several students at once

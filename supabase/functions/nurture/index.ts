@@ -135,6 +135,62 @@ export async function handle(req, db, env = {}, http = fetch) {
       return json({ ok: true, sent: true });
     }
 
+    // ---- Staff: resend the grading invitation (Day 1 SMS + email) to one candidate now ----
+    if (body.action === 'send_one') {
+      const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      const { data: who } = token ? await db.auth.getUser(token) : { data: null };
+      const me = who && who.user && who.user.email ? who.user.email.toLowerCase() : null;
+      if (!me) return fail('Sign in first.', 401);
+      const { data: roleRows } = await db.from('prep_roles').select('role').eq('email', me);
+      if (!(roleRows || []).some(r => ['admin', 'grading'].includes(r.role))) return fail('Your login cannot send invitations.', 403);
+      if (!(ready || testing)) return fail('GoHighLevel is not set up yet.', 409);
+      const cycle = String(body.cycle || ''), student_id = String(body.student_id || '');
+      if (!cycle || !student_id) return fail('Missing cycle or student.');
+      const { data: s } = await db.from('prep_students').select('student_id, full_name, belt_rank, efc_ref, contact_email, contact_phone').eq('student_id', student_id).maybeSingle();
+      if (!s) return fail('Student not found.', 404);
+      const { data: ov } = await db.from('prep_overview').select('grading_to').eq('cycle_id', cycle).eq('student_id', student_id).maybeSingle();
+      const target = (ov && ov.grading_to) || s.belt_rank || '';
+      const { data: cyc } = await db.from('prep_cycles').select('invite_link').eq('cycle_id', cycle).maybeSingle();
+      const { data: tgroups } = await db.from('prep_time_groups').select('*');
+      const prepTime = (tgroups || []).filter(g => (g.ranks || []).includes(target)).map(g => g.time_label).join(' and ');
+      const { data: bdays } = await db.from('cb_days').select('day_id, grading_date').eq('prep_cycle_id', cycle).eq('bb', true);
+      let ent = null, gradingYmd = null;
+      if (bdays && bdays.length && s.efc_ref) {
+        const { data: ers } = await db.from('cb_entries').select('belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)).eq('member_key', 'efc:' + s.efc_ref);
+        ent = (ers || []).find(e => e.belt_to === target) || (ers || [])[0] || null;
+        const dayBy = Object.fromEntries(bdays.map(d => [d.day_id, d]));
+        gradingYmd = ent ? (dayBy[ent.day_id] || {}).grading_date : null;
+      }
+      const link = ent && ent.token ? (SITE + 'b#' + ent.token) : ((cyc && cyc.invite_link) || '');
+      const { data: eqs } = await db.from('prep_essay_questions').select('target_rank');
+      const essayRanks = new Set((eqs || []).map(e => e.target_rank));
+      const { data: ess } = await db.from('prep_essays').select('target_rank, status, token').eq('cycle_id', cycle).eq('student_id', student_id);
+      const essRow = (ess || []).find(e => e.target_rank === target);
+      const needsEssay = essayRanks.has(target) && !(essRow && ['submitted', 'reviewed'].includes(essRow.status));
+      let essayLink = '';
+      if (needsEssay) {
+        let tok = essRow && essRow.token;
+        if (!tok) { tok = essayToken(); await db.from('prep_essays').insert({ cycle_id: cycle, student_id, target_rank: target, token: tok }); }
+        essayLink = SITE + 'e/#' + tok;
+      }
+      const vars = { first_name: first(s.full_name), name: s.full_name, belt: target, current_belt: s.belt_rank || '', grading_date: longDate(gradingYmd), link, prep_time: prepTime, essay_link: essayLink };
+      const { data: steps } = await db.from('prep_nurture_steps').select('*').in('code', ['enrol_d1_sms', 'enrol_d1_email']);
+      const bySms = (steps || []).find(x => x.code === 'enrol_d1_sms'), byEmail = (steps || []).find(x => x.code === 'enrol_d1_email');
+      const phone = phoneE164(s.contact_phone), email = s.contact_email;
+      const out = { sms: null, email: null, link: !!link };
+      const cid = await contactFor({ full_name: s.full_name, email, phone });
+      const logOne = async (code, channel) => { try { await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id, step_code: code, channel, status: 'sent' }); } catch (_) { /* already logged */ } };
+      if (bySms) {
+        if (!phone) out.sms = 'no mobile on file';
+        else { try { const t = render(bySms.body, vars, needsEssay); if (!(testing && !ready)) await sendSms(cid, t); out.sms = 'sent'; await logOne('enrol_d1_sms', 'sms'); } catch (e) { out.sms = String(e.message || e); } }
+      }
+      if (byEmail) {
+        if (!email) out.email = 'no email on file';
+        else { try { const t = render(byEmail.body, vars, needsEssay); const subj = byEmail.subject ? render(byEmail.subject, vars, needsEssay) : 'Grading invitation'; if (!(testing && !ready)) await sendEmail(cid, subj, t); out.email = 'sent'; await logOne('enrol_d1_email', 'email'); } catch (e) { out.email = String(e.message || e); } }
+      }
+      return json({ ok: true, ...out });
+    }
+
     // ---- A family replied (GoHighLevel "customer replied" workflow posts here with the hub key) ----
     // Any reply pauses that student's enrolment messages for 2 days and raises a "concern" call for an instructor.
     // STOP / unsubscribe opts them out of the sequence entirely.
