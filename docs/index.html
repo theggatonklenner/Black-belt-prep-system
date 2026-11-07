@@ -3005,7 +3005,7 @@ function openBbEntry(c, entryId) {
   const refresh = async () => { await renderBbBooking(c); openBbEntry(c, entryId); };
   const change = async (f, msg) => { try { await run(sb.from('cb_entries').update(f).eq('entry_id', e.entry_id), msg); await refresh(); } catch (er) { toast(errMsg(er), 6000); } };
   const act = {
-    pay: () => { sheet.close(); bbRecordPaid(c, e.entry_id); },
+    pay: () => bbRecordPaid(c, e.entry_id),
     unpaid: async () => { try { await run(sb.rpc('cb_set_paid', { p_entry: e.entry_id, p_paid: false }), 'Marked unpaid'); await refresh(); } catch (er) { toast(errMsg(er), 6000); } },
     byhand: () => change({ efc_by_hand_done_at: now() }, 'Ticked off'),
     booked: () => change({ booked_at: now(), booking_error: null }, 'Marked booked'),
@@ -3016,7 +3016,7 @@ function openBbEntry(c, entryId) {
       const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(9)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       try { await run(sb.from('cb_entries').update({ token, late_ok_until: new Date(Date.now() + 48 * 3600 * 1000).toISOString() }).eq('entry_id', e.entry_id), 'New link issued'); try { await navigator.clipboard.writeText(bbLink(token)); toast('New link issued and copied'); } catch (_) {} await refresh(); } catch (er) { toast(errMsg(er), 6000); }
     },
-    remove: () => { sheet.close(); bbRemoveEntry(c, e.entry_id, e.full_name); },
+    remove: () => bbRemoveEntry(c, e.entry_id, e.full_name),
     resend: async () => {
       if (!await ask(`Resend the grading invitation to ${e.full_name}? This sends the SMS and the branded email.`, 'Resend')) return;
       const btn = sheet.querySelector('[data-bba="resend"]'); if (btn) btn.disabled = true;
