@@ -1500,6 +1500,8 @@ async function openEssay(cid, sid) {
    Nothing is sent automatically: pick who, check the wording, press Send.
    ========================================================================= */
 const MSG_KINDS = { invite: 'Grading invitation', congrats: 'Congratulations', not_ready: 'Not ready yet', essay: 'Essay link' };
+const BB_DAY_KINDS = { bb_congrats: 'Passed — congratulations', bb_retest: 'Retest — try again', bb_photo: 'Grading photo link' };
+const BB_DAY_DEFAULTS = { bb_congrats: 'Congratulations {first} on passing your {belt} grading! - AMA', bb_retest: "Hi, {first} wasn't successful this time. The instructors will explain what to work on, and {first} can grade again at a later grading. - AMA", bb_photo: "Here is {first}'s grading photo: {photo} - AMA" };
 const MSG_WHO = { invite: ['grading'], congrats: ['grading'], not_ready: ['instructor', 'grading'], essay: ['instructor'] };
 const canText = k => state.textsReady && has(...MSG_WHO[k]);
 const msgTpl = k => (state.msgTemplates.find(t => t.kind === k) || {}).body || '';
@@ -2838,13 +2840,13 @@ async function loadBbBooking(cid) {
   const { data: days, error } = await sb.from('cb_days').select('day_id, grading_date, start_time, efc_sessions, efc_school_belt_sessions, belt_times, closed, belts, schools').eq('prep_cycle_id', cid).eq('bb', true).order('grading_date', { ascending: true });
   if (error) throw error;
   const list = days || [];
-  const prev = bbData[cid] && bbData[cid].sel, creating = bbData[cid] && bbData[cid].creating;
+  const prev = bbData[cid] && bbData[cid].sel, creating = bbData[cid] && bbData[cid].creating, mode = bbData[cid] && bbData[cid].mode;
   const day = list.find(d => d.day_id === prev) || list[0] || null;   // keep the chosen day across re-renders
   let entries = [];
-  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_from, belt_to, token, booked_at, booking_error, paid, paid_how, efc_by_hand, efc_by_hand_done_at, checked_in_at, result, late_ok_until').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
+  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_from, belt_to, token, booked_at, booking_error, paid, paid_how, efc_by_hand, efc_by_hand_done_at, checked_in_at, result, late_ok_until, photo_path, photo_code').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
   const tokens = {};   // efc_ref -> booking token, so each candidate's invite text can carry their own link
   for (const e of entries) if (e.member_key && e.member_key.startsWith('efc:') && e.token) tokens[e.member_key.slice(4)] = e.token;
-  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, creating };
+  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, creating, mode };
   return bbData[cid];
 }
 
@@ -2865,7 +2867,11 @@ async function renderBbBooking(c) {
     if ($('#bbCancelNew')) $('#bbCancelNew').onclick = () => { bbData[cid].creating = false; renderBbBooking(c); };
     return;
   }
+  if (data.mode === 'checkin') return bbCheckinScreen(c, day, entries);
+  if (data.mode === 'results') return bbResultsScreen(c, day, entries);
   const n = k => entries.filter(k).length;
+  const passed = entries.filter(e => e.result && e.result !== 'retest');
+  const retests = entries.filter(e => e.result === 'retest');
   const picker = days.length > 1 ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">${days.map(d => `<button class="btn sm ${d.day_id === day.day_id ? 'primary' : ''}" data-bbday="${d.day_id}">${esc(d.grading_date || 'day')}${d.closed ? ' (closed)' : ''}</button>`).join('')}</div>` : '';
   const venues = (day.schools && day.schools.length ? day.schools : BB_SCHOOLS);
   const bts = day.belt_times || {};
@@ -2883,8 +2889,18 @@ async function renderBbBooking(c) {
     ${picker}
     <p class="sub">${facts.map(esc).join(' · ')}</p>
     <div class="tally" style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0">
-      ${[['', entries.length, 'candidates'], ['', n(e => e.booked_at), 'booked'], ['', n(e => e.paid), 'paid'], ['', n(e => e.checked_in_at), 'here'], ['', n(e => e.result && e.result !== 'retest'), 'passed']].map(([, v, l]) => `<div><b>${v}</b> <span class="muted small">${l}</span></div>`).join('')}
+      ${[['', entries.length, 'candidates'], ['', n(e => e.booked_at), 'booked'], ['', n(e => e.paid), 'paid'], ['', n(e => e.checked_in_at), 'here'], ['', passed.length, 'passed']].map(([, v, l]) => `<div><b>${v}</b> <span class="muted small">${l}</span></div>`).join('')}
     </div>
+    ${entries.length ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin:4px 0 10px">
+      <button class="btn sm" id="bbCheckin">Check in</button>
+      <button class="btn sm" id="bbResults">Enter results</button>
+      <button class="btn sm" id="bbCongrats"${passed.length ? '' : ' disabled'}>Text congratulations${passed.length ? ` (${passed.length})` : ''}</button>
+      <button class="btn sm" id="bbRetest"${retests.length ? '' : ' disabled'}>Text retests${retests.length ? ` (${retests.length})` : ''}</button>
+      <button class="btn sm" id="bbPhotos"${entries.some(e => e.photo_path) ? '' : ' disabled'}>Text photos</button>
+      <button class="btn sm" id="bbCertCsv"${passed.length ? '' : ' disabled'}>Certificates CSV</button>
+      <button class="btn sm" id="bbLineup">Print line-up</button>
+      <button class="btn sm" id="bbCloseDay">${day.closed ? 'Reopen day' : 'Mark finished'}</button>
+    </div>` : ''}
     <details class="section"${entries.length ? '' : ' open'}><summary><b>Edit day</b> <span class="muted small">date, schools, belts, sessions, times</span></summary>
       ${bbDetailFields(c, day)}
       ${times}
@@ -2896,6 +2912,15 @@ async function renderBbBooking(c) {
   $('#bbSync').onclick = () => bbSync(c, day);
   $('#bbSaveDay').onclick = () => bbSaveDay(c, day);
   $$('#bbList [data-bbentry]').forEach(b => b.onclick = () => openBbEntry(c, b.dataset.bbentry));
+  const on = (id, f) => { const b = $(id); if (b) b.onclick = f; };
+  on('#bbCheckin', () => { bbData[cid].mode = 'checkin'; renderBbBooking(c); });
+  on('#bbResults', () => { bbData[cid].mode = 'results'; renderBbBooking(c); });
+  on('#bbCongrats', () => bbCompose(c, 'congrats', passed));
+  on('#bbRetest', () => bbCompose(c, 'retest', retests));
+  on('#bbPhotos', () => bbCompose(c, 'photo', entries.filter(e => e.photo_path)));
+  on('#bbCertCsv', () => bbCertCsv(day, passed));
+  on('#bbLineup', () => bbLineup(day, entries));
+  on('#bbCloseDay', async () => { try { await run(sb.from('cb_days').update({ closed: !day.closed }).eq('day_id', day.day_id), day.closed ? 'Reopened' : 'Marked finished'); await renderBbBooking(c); } catch (e) { toast(errMsg(e), 6000); } });
 }
 // A black belt candidate on a grading day: who they're grading to, and their booking/paid/result status.
 function bbCandFor(e) { return (state.students || []).find(s => s.efc_ref && ('efc:' + s.efc_ref) === e.member_key) || null; }
@@ -2994,6 +3019,80 @@ function openBbEntry(c, entryId) {
   };
   $$('[data-bba]').forEach(b => b.onclick = () => act[b.dataset.bba] && act[b.dataset.bba]());
   $$('[data-bbres]').forEach(b => b.onclick = () => change(b.dataset.bbres ? { result: b.dataset.bbres, result_at: now(), result_by: state.email } : { result: null, result_at: null, result_by: null }, b.dataset.bbres ? 'Result saved' : 'Result cleared'));
+}
+// Full-screen check-in (iPad): tap a candidate as they arrive.
+function bbCheckinScreen(c, day, entries) {
+  const box = $('#grBooking'); if (!box) return;
+  const es = [...entries].sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const card = e => `<button type="button" class="item" data-ci="${esc(e.entry_id)}" style="width:100%;text-align:left;margin:4px 0;${e.checked_in_at ? 'background:#e8f5ee' : ''}">
+    <div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">to ${esc(e.belt_to || '')}${e.checked_in_at ? ' · in ' + new Date(e.checked_in_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}${(!e.booked_at || !e.paid) ? ' · ' + [!e.booked_at ? 'not booked' : '', !e.paid ? 'unpaid' : ''].filter(Boolean).join(', ') : ''}</div></div>
+    <span class="tag ${e.checked_in_at ? 'ok' : ''}">${e.checked_in_at ? 'Here' : 'Tap when here'}</span></button>`;
+  const count = () => { const sp = box.querySelector('.view-head .muted'); if (sp) sp.textContent = `${es.filter(e => e.checked_in_at).length} of ${es.length} here`; };
+  box.innerHTML = `<div class="view-head"><div class="row" style="gap:8px"><button class="btn sm" id="bbBack">‹ Back</button><h3 style="margin:0">Check-in</h3></div><span class="muted">${es.filter(e => e.checked_in_at).length} of ${es.length} here</span></div>
+    <input type="search" id="bbCiQ" placeholder="Find a name" style="margin:8px 0;width:100%">
+    <div id="bbCiList">${es.map(card).join('') || '<p class="hint">No candidates.</p>'}</div>`;
+  $('#bbBack').onclick = () => { bbData[c.cycle_id].mode = null; renderBbBooking(c); };
+  $('#bbCiQ').oninput = () => { const q = $('#bbCiQ').value.trim().toLowerCase(); $$('#bbCiList [data-ci]').forEach(b => { const e = es.find(x => x.entry_id === b.dataset.ci); b.hidden = !!q && !e.full_name.toLowerCase().includes(q); }); };
+  $('#bbCiList').onclick = async ev => {
+    const b = ev.target.closest('[data-ci]'); if (!b) return;
+    const e = es.find(x => x.entry_id === b.dataset.ci), to = e.checked_in_at ? 'clear' : 'in';
+    try { await sb.rpc('cb_check_in', { p_entry: e.entry_id, p_state: to }); e.checked_in_at = to === 'in' ? new Date().toISOString() : null; b.outerHTML = card(e); count(); } catch (er) { toast(errMsg(er), 6000); }
+  };
+}
+// Enter results: pass / distinction / retest per candidate.
+function bbResultsScreen(c, day, entries) {
+  const box = $('#grBooking'); if (!box) return;
+  const es = [...entries].sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const RES = { pass: 'Pass', distinction: 'Distinction', retest: 'Retest' };
+  const card = e => `<div class="item" data-rc="${esc(e.entry_id)}" style="display:block;margin:4px 0">
+    <div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">to ${esc(e.belt_to || '')}</div></div>
+    <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">${Object.entries(RES).map(([k, t]) => `<button type="button" class="btn sm ${e.result === k ? 'primary' : ''}" data-rc-set="${k}" data-rc-id="${esc(e.entry_id)}">${t}</button>`).join('')}${e.result ? `<button type="button" class="btn sm" data-rc-set="" data-rc-id="${esc(e.entry_id)}">Clear</button>` : ''}</div></div>`;
+  const count = () => { const sp = box.querySelector('.view-head .muted'); if (sp) sp.textContent = `${es.filter(e => e.result).length} of ${es.length} done`; };
+  box.innerHTML = `<div class="view-head"><div class="row" style="gap:8px"><button class="btn sm" id="bbBack">‹ Back</button><h3 style="margin:0">Enter results</h3></div><span class="muted">${es.filter(e => e.result).length} of ${es.length} done</span></div>
+    <div id="bbRcList">${es.map(card).join('') || '<p class="hint">No candidates.</p>'}</div>`;
+  $('#bbBack').onclick = () => { bbData[c.cycle_id].mode = null; renderBbBooking(c); };
+  $('#bbRcList').onclick = async ev => {
+    const b = ev.target.closest('[data-rc-set]'); if (!b) return;
+    const e = es.find(x => x.entry_id === b.dataset.rcId), k = b.dataset.rcSet;
+    try { await run(sb.from('cb_entries').update(k ? { result: k, result_at: new Date().toISOString(), result_by: state.email } : { result: null, result_at: null, result_by: null }).eq('entry_id', e.entry_id)); e.result = k || null; b.closest('[data-rc]').outerHTML = card(e); count(); } catch (er) { toast(errMsg(er), 6000); }
+  };
+}
+// Text a group of families (congratulations / retest / photo link) through the cb function, with editable wording.
+function bbCompose(c, kind, list) {
+  if (!list.length) return;
+  const day = (bbData[c.cycle_id] || {}).day;
+  const tpl = msgTpl('bb_' + kind) || BB_DAY_DEFAULTS['bb_' + kind] || '';
+  const fill = (t, e) => { const f = (e.full_name || '').split(' ')[0]; return String(t).replace(/\{first\}/g, f).replace(/\{name\}/g, e.full_name || '').replace(/\{belt\}/g, e.belt_to || '').replace(/\{date\}/g, day && day.grading_date ? fmt(day.grading_date, { weekday: 'long', day: 'numeric', month: 'long' }) : '').replace(/\{photo\}/g, e.photo_code ? ('https://app.train-ama.com/p#' + e.photo_code) : ''); };
+  openSheet(`<div class="body">${sheetHead(`Text ${list.length} famil${list.length === 1 ? 'y' : 'ies'}`, kind === 'congrats' ? 'Congratulations' : kind === 'retest' ? 'Retest' : 'Photo link')}
+    <div class="field"><label for="bbcMsg">Message</label><textarea id="bbcMsg" rows="4" maxlength="1000">${esc(tpl)}</textarea><p class="hint">{first} {name} {belt} {date}${kind === 'photo' ? ' {photo}' : ''}. Save the wording in Settings → Grading-day texts.</p></div>
+    <div class="dlg-actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="bbcGo">Send</button></div></div>`);
+  $('#bbcGo').onclick = async () => {
+    $('#bbcGo').disabled = true;
+    const body = $('#bbcMsg').value.trim();
+    try {
+      const items = list.map(e => ({ entry_id: e.entry_id, member_key: e.member_key, body: fill(body, e) }));
+      const r = await sb.functions.invoke('cb', { body: { action: 'send', kind, items } });
+      if (r.error) throw new Error(r.error.message || r.error);
+      if (r.data && r.data.error) throw new Error(r.data.error);
+      sheet.close(); toast(`Sent to ${(r.data && r.data.sent) || 0}`); await renderBbBooking(c);
+    } catch (e) { const g = $('#bbcGo'); if (g) g.disabled = false; toast(errMsg(e), 6000); }
+  };
+}
+function bbCertCsv(day, passed) {
+  const rows = [['Name', 'Grading to', 'Date']].concat(passed.map(e => [e.full_name, e.belt_to, day.grading_date]));
+  const csv = rows.map(r => r.map(x => `"${String(x == null ? '' : x).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  const a = document.createElement('a'); a.href = url; a.download = `black-belt-certificates-${day.grading_date || 'day'}.csv`; a.click(); URL.revokeObjectURL(url);
+}
+function bbLineup(day, entries) {
+  const es = [...entries].sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print the line-up.');
+  w.document.write(`<html><head><title>Line-up ${esc(day.grading_date || '')}</title><style>body{font-family:Arial;padding:24px}h1{font-size:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:13px}</style></head><body>
+    <h1>Black belt grading — ${esc(fmt(day.grading_date, { weekday: 'long', day: 'numeric', month: 'long' }) || '')}</h1>
+    <table><thead><tr><th>#</th><th>Name</th><th>Grading to</th><th>Booked</th><th>Paid</th><th>Here</th></tr></thead><tbody>
+    ${es.map((e, i) => `<tr><td>${i + 1}</td><td>${esc(e.full_name)}</td><td>${esc(e.belt_to || '')}</td><td>${e.booked_at ? 'Y' : ''}</td><td>${e.paid ? 'Y' : ''}</td><td>&nbsp;</td></tr>`).join('')}
+    </tbody></table></body></html>`);
+  w.document.close(); w.focus(); w.print();
 }
 // ---- The grading enrolment sequence: start/pause/skip, progress grid, test sends, and the calls list ----
 async function renderNurture(c) {
@@ -4059,6 +4158,10 @@ async function renderMore() {
         ${Object.entries(MSG_KINDS).map(([k, t]) => `<div class="field"><label for="setMsg_${k}">${esc(t)}</label><textarea id="setMsg_${k}" data-msg="${k}" rows="3" maxlength="1000">${esc(msgTpl(k))}</textarea></div>`).join('')}
         <div class="row"><button type="button" class="btn sm" id="setTextCheck">Check the GoHighLevel link</button><span class="hint grow" id="setTextState"></span></div>
       </details></div>` : ''}
+      ${state.textsReady ? `<div class="section"><details><summary><b>Grading-day texts</b> <span class="muted small">on the day</span></summary>
+        <p class="hint" style="margin:8px 0">The wording staff send from the black belt grading day screen. Filled in for each candidate: {first} {name} {belt} (the rank they graded to) {date} {photo} (their photo link). Staff can still tweak the wording before sending.</p>
+        ${Object.entries(BB_DAY_KINDS).map(([k, t]) => `<div class="field"><label for="setBb_${k}">${esc(t)}</label><textarea id="setBb_${k}" data-bbmsg="${k}" rows="3" maxlength="1000">${esc(msgTpl(k) || BB_DAY_DEFAULTS[k])}</textarea></div>`).join('')}
+      </details></div>` : ''}
       ${state.nurtureReady ? `<div class="section"><details><summary><b>Grading enrolment sequence</b> <span class="muted small">${state.nurtureSteps.length} messages</span></summary>
         <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} (their enrolment link) {essay_link} (their own essay link, made if they need one) {prep_time}. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
         <div class="grid2">
@@ -4136,6 +4239,11 @@ async function renderMore() {
         const k = inp.dataset.msg, v = inp.value.trim();
         if (!v) throw new Error(`${MSG_KINDS[k]}: the message can't be empty.`);
         if (v !== msgTpl(k)) await run(sb.from('prep_message_templates').update({ body: v, updated_at: new Date().toISOString() }).eq('kind', k));
+      }
+      for (const inp of $$('#setForm [data-bbmsg]')) {
+        const k = inp.dataset.bbmsg, v = inp.value.trim();
+        if (!v) throw new Error(`${BB_DAY_KINDS[k]}: the message can't be empty.`);
+        if (v !== (msgTpl(k) || BB_DAY_DEFAULTS[k])) await run(sb.from('prep_message_templates').upsert({ kind: k, body: v, updated_at: new Date().toISOString() }, { onConflict: 'kind' }));
       }
       if (state.nurtureReady) {
         await run(sb.from('prep_settings').update({ nurture_deadline: $('#setNurDeadline').value || null, prep_session_date: $('#setPrepDate').value || null, prep_session_venue: $('#setPrepVenue').value.trim(), prep_session_cost: $('#setPrepCost').value.trim() }).eq('id', 1));
