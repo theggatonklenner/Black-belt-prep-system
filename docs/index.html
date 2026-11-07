@@ -2846,9 +2846,14 @@ async function loadBbBooking(cid) {
   const day = list.find(d => d.day_id === prev) || list[0] || null;   // keep the chosen day across re-renders
   let entries = [];
   if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_from, belt_to, token, booked_at, booking_error, paid, paid_how, efc_by_hand, efc_by_hand_done_at, checked_in_at, result, late_ok_until, photo_path, photo_code').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
-  const tokens = {};   // efc_ref -> booking token, so each candidate's invite text can carry their own link
-  for (const e of entries) if (e.member_key && e.member_key.startsWith('efc:') && e.token) tokens[e.member_key.slice(4)] = e.token;
-  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, creating, mode };
+  // Link each entry back to its student: cb_entries.member_key is efc_members.member_key ('efc:<uuid>'),
+  // while prep_students.efc_ref is the EFC reference code — efc_members bridges the two.
+  const refByKey = {};   // member_key -> efc_reference
+  const mkeys = [...new Set(entries.map(e => e.member_key).filter(Boolean))];
+  if (mkeys.length) { const { data: ems } = await sb.from('efc_members').select('member_key, efc_reference').in('member_key', mkeys); for (const m of ems || []) refByKey[m.member_key] = m.efc_reference; }
+  const tokens = {};   // efc_reference -> booking token, so each candidate's invite text can carry their own link
+  for (const e of entries) { const ref = refByKey[e.member_key]; if (ref && e.token) tokens[ref] = e.token; }
+  bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, refByKey, creating, mode };
   return bbData[cid];
 }
 
@@ -2925,7 +2930,7 @@ async function renderBbBooking(c) {
   on('#bbCloseDay', async () => { try { await run(sb.from('cb_days').update({ closed: !day.closed }).eq('day_id', day.day_id), day.closed ? 'Reopened' : 'Marked finished'); await renderBbBooking(c); } catch (e) { toast(errMsg(e), 6000); } });
 }
 // A black belt candidate on a grading day: who they're grading to, and their booking/paid/result status.
-function bbCandFor(e) { return (state.students || []).find(s => s.efc_ref && ('efc:' + s.efc_ref) === e.member_key) || null; }
+function bbCandFor(e, cid) { const ref = ((bbData[cid] || {}).refByKey || {})[e.member_key]; return ref ? ((state.students || []).find(s => s.efc_ref === ref) || null) : null; }
 function bbEntryRow(e) {
   const tags = [e.result ? tag(e.result === 'retest' ? 'bad' : 'ok', label(e.result)) : `${e.checked_in_at ? tag('ok', 'Here') : ''}${e.booked_at ? (e.efc_by_hand && !e.efc_by_hand_done_at ? tag('warn', 'Book by hand') : tag('ok', 'Booked')) : tag('', 'Not booked')}${e.paid ? tag('ok', 'Paid') : e.booked_at ? tag('warn', 'Unpaid') : ''}`].filter(Boolean).join('');
   return `<li><button class="item" data-bbentry="${esc(e.entry_id)}"><div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">to ${esc(e.belt_to || '')}</div></div><div class="side"><span class="tags">${tags}</span></div></button></li>`;
@@ -2979,9 +2984,16 @@ async function bbRecordPaid(c, entryId) {
 // A candidate's grading-day card: booking, payment, result, link — the black belt version of the coloured day entry.
 function openBbEntry(c, entryId) {
   const cid = c.cycle_id, data = bbData[cid] || {}, e = (data.entries || []).find(x => x.entry_id === entryId); if (!e) return;
-  const day = data.day, s = bbCandFor(e), now = () => new Date().toISOString();
+  const day = data.day, s = bbCandFor(e, cid), now = () => new Date().toISOString();
   const at = iso => iso ? new Date(iso).toLocaleString('en-AU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
   const link = e.token ? bbLink(e.token) : '';
+  // Once someone is booked and paid, the only thing left to send is an outstanding essay. If their belt needs
+  // an essay and it isn't in yet, the resend button becomes "Send essay link" (essay link only); otherwise it hides.
+  const paidBooked = !!(e.paid && e.booked_at);
+  const essayDone = s && ['submitted', 'reviewed'].includes(essayStatus(cid, s.student_id));
+  const needEssay = ESSAY_RANKS.includes(e.belt_to) && !essayDone;
+  const showResend = !!e.token && (!paidBooked || needEssay);
+  const essayOnly = paidBooked;   // booked + paid: send the essay link only, not the whole invitation
   const booking = e.efc_by_hand && e.booked_at ? (e.efc_by_hand_done_at ? `Booked by hand in EFC, ${at(e.efc_by_hand_done_at)}` : `<span class="bad-text">Booked here, but EFC can't book them automatically — book them in EFC by hand, then press Done in EFC.</span>`)
     : e.booked_at ? `Booked ${at(e.booked_at)}` : e.booking_error ? `<span class="bad-text">Failed: ${esc(e.booking_error)}</span>` : 'Not booked yet';
   const RES = { pass: 'Passed', distinction: 'Distinction', retest: 'Retest' };
@@ -2998,7 +3010,7 @@ function openBbEntry(c, entryId) {
       ${e.efc_by_hand && !e.efc_by_hand_done_at ? '<button class="btn sm" data-bba="byhand">Done in EFC</button>' : ''}
       ${!e.booked_at ? '<button class="btn sm" data-bba="booked">Mark booked</button>' : '<button class="btn sm" data-bba="unbook">Clear booking</button>'}
       <button class="btn sm" data-bba="check">${e.checked_in_at ? 'Clear check-in' : 'Check in'}</button>
-      ${e.token ? '<button class="btn sm" data-bba="resend">Resend invite</button>' : ''}
+      ${showResend ? `<button class="btn sm" data-bba="resend">${essayOnly ? 'Send essay link' : 'Resend invite'}</button>` : ''}
     </div>
     <div class="field" style="margin-top:10px"><span class="label">Result</span>
       <div class="row" style="flex-wrap:wrap;gap:6px">${Object.entries(RES).map(([k, t]) => `<button class="btn sm ${e.result === k ? 'primary' : ''}" data-bbres="${k}">${t}</button>`).join('')}${e.result ? '<button class="btn sm" data-bbres="">Clear</button>' : ''}</div></div>
@@ -3020,19 +3032,25 @@ function openBbEntry(c, entryId) {
     },
     remove: () => bbRemoveEntry(c, e.entry_id, e.full_name),
     resend: async () => {
-      if (!await ask(`Resend the grading invitation to ${e.full_name}? This sends the SMS and the branded email.`, 'Resend')) return;
+      const prompt = essayOnly
+        ? `Send ${e.full_name} their black belt essay link? They're already booked and paid — this sends only the essay link by SMS and email.`
+        : `Resend the grading invitation to ${e.full_name}? This sends the SMS and the branded email.`;
+      if (!await ask(prompt, essayOnly ? 'Send essay link' : 'Resend')) return;
       const btn = sheet.querySelector('[data-bba="resend"]'); if (btn) btn.disabled = true;
       toast('Sending…', 0);
       try {
         const { data: { session } } = await sb.auth.getSession();
         if (!session) throw new Error('Sign in first.');
         // Prefer the full prep invitation (includes the essay link). The server resolves the student from the entry's member_key.
-        const nres = await fetch(CFG.SUPABASE_URL + '/functions/v1/nurture', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action: 'send_one', cycle: c.cycle_id, student_id: s ? s.student_id : null, member_key: e.member_key }) });
+        // When booked + paid, essay_only sends just the essay link (or reports nothing outstanding).
+        const nres = await fetch(CFG.SUPABASE_URL + '/functions/v1/nurture', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action: 'send_one', cycle: c.cycle_id, student_id: s ? s.student_id : null, member_key: e.member_key, essay_only: essayOnly }) });
         const nd = await nres.json().catch(() => ({}));
         const noProfile = nres.status === 404 || (nd && nd.error && /linked student/i.test(nd.error));
         if (nres.ok && nd && !nd.error) {
-          const parts = []; if (nd.sms) parts.push('SMS ' + nd.sms); if (nd.email) parts.push('email ' + nd.email);
-          toast('Invitation resent — ' + (parts.join(' · ') || 'done'), 6000);
+          if (nd.essay === false || nd.skipped) { toast('Nothing to send — their essay is already in.', 6000); }
+          else { const parts = []; if (nd.sms) parts.push('SMS ' + nd.sms); if (nd.email) parts.push('email ' + nd.email); toast((essayOnly ? 'Essay link sent — ' : 'Invitation resent — ') + (parts.join(' · ') || 'done'), 6000); }
+        } else if (noProfile && essayOnly) {
+          toast("Can't send an essay link — this person isn't linked to a student profile.", 7000);
         } else if (noProfile) {
           // Not linked to a student profile: send the grading invite (no essay link available).
           const fn = (e.full_name || '').split(' ')[0];

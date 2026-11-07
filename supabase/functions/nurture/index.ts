@@ -184,6 +184,21 @@ export async function handle(req, db, env = {}, http = fetch) {
         essayLink = SITE + 'e/#' + tok;
       }
       const vars = { first_name: first(s.full_name), name: s.full_name, belt: target, current_belt: s.belt_rank || '', grading_date: longDate(gradingYmd), link, prep_time: prepTime, essay_link: essayLink };
+      // Essay-only resend: for someone already booked and paid, the only thing outstanding is the essay.
+      // Send just the essay link (no enrolment/booking link). If their essay is already in, there is nothing to send.
+      if (body.essay_only) {
+        if (!needsEssay) return json({ ok: true, essay: false, skipped: 'No essay outstanding.' });
+        const phone = phoneE164(s.contact_phone), email = s.contact_email;
+        const cid = await contactFor({ full_name: s.full_name, email, phone });
+        const smsText = `Hi ${vars.first_name}, ${vars.first_name}'s black belt essay is still to come before grading${target ? ' for ' + target : ''}. Submit it here: ${essayLink} - AMA`;
+        const emailBody = `${vars.first_name}'s black belt essay is still to come before grading${gradingYmd ? ' on ' + longDate(gradingYmd) : ''}.\n\nSubmit it here: ${essayLink}\n\nIf it's already on the way, you can ignore this.\n\nThanks,\nAustralian Martial Arts Academy`;
+        const out = { sms: null, email: null, essay: true };
+        if (!phone) out.sms = 'no mobile on file';
+        else { try { if (!(testing && !ready)) await sendSms(cid, smsText); out.sms = 'sent'; } catch (e) { out.sms = String(e.message || e); } }
+        if (!email) out.email = 'no email on file';
+        else { try { if (!(testing && !ready)) await sendEmail(cid, `${vars.first_name}'s black belt essay`, emailBody); out.email = 'sent'; } catch (e) { out.email = String(e.message || e); } }
+        return json({ ok: true, ...out });
+      }
       const { data: steps } = await db.from('prep_nurture_steps').select('*').in('code', ['enrol_d1_sms', 'enrol_d1_email']);
       const bySms = (steps || []).find(x => x.code === 'enrol_d1_sms'), byEmail = (steps || []).find(x => x.code === 'enrol_d1_email');
       const phone = phoneE164(s.contact_phone), email = s.contact_email;

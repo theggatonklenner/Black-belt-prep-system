@@ -154,5 +154,28 @@ ok(t.prep_nurture_state.find(s => s.student_id === 'S1' && s.stopped), 'STOP opt
 const badReply = await reply('hi', 'wrong');
 ok(badReply.status === 403, 'a reply with the wrong key is refused');
 
+// ---- H: send_one essay-only (booked + paid) sends just the essay link ----
+console.log('\nsend_one essay-only');
+reset();
+const sendOne = (body, tok = 'tok-grader') => handle(new Request('https://x/', { method: 'POST', headers: { authorization: 'Bearer ' + tok }, body: JSON.stringify({ action: 'send_one', ...body }) }), db, env, http);
+let hi = ghlCalls.length;
+let eo = await (await sendOne({ cycle: 'C1', student_id: 'S1', essay_only: true })).json();
+ok(eo.ok && eo.essay === true, 'essay-only send runs for a candidate who still needs an essay');
+let eoMsgs = ghlCalls.slice(hi).filter(c => c.body && (c.body.type === 'SMS' || c.body.type === 'Email'));
+ok(eoMsgs.some(c => c.body.type === 'SMS' && /\/e\/#/.test(c.body.message)), '...the SMS carries the essay link');
+ok(eoMsgs.length > 0 && eoMsgs.every(c => !/\/b#/.test(c.body.message || '') && !/\/b#/.test(c.body.html || '')), '...and never the booking/enrolment link');
+
+// ---- I: essay-only is a no-op once the essay is in ----
+hi = ghlCalls.length;
+t.prep_essays.forEach(e => { if (e.student_id === 'S1') e.status = 'submitted'; });   // their essay from test H is now handed in
+let eo2 = await (await sendOne({ cycle: 'C1', student_id: 'S1', essay_only: true })).json();
+ok(eo2.ok && eo2.essay === false, 'essay-only reports nothing to send when the essay is already in');
+ok(ghlCalls.slice(hi).filter(c => c.body && (c.body.type === 'SMS' || c.body.type === 'Email')).length === 0, '...and sends nothing');
+
+// ---- J: send_one resolves the student from a booking member_key ----
+hi = ghlCalls.length;
+let eo3 = await (await sendOne({ cycle: 'C1', member_key: 'efc:M3', essay_only: true })).json();
+ok(eo3.ok && eo3.essay === true, 'essay-only works when called with a booking member_key (resolved via efc_members)');
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
