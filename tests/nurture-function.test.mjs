@@ -46,9 +46,15 @@ function reset() {
     prep_essays: [],
     cb_days: [{ day_id: 'D1', grading_date: '2026-12-05', belts: ['1st Dan Black Belt'], bb: true, prep_cycle_id: 'C1' }],
     cb_entries: [
-      { member_key: 'efc:AU-1', belt_to: '1st Dan Black Belt', token: 'tok1', day_id: 'D1' },
-      { member_key: 'efc:AU-2', belt_to: '1st Dan Black Belt', token: 'tok2', day_id: 'D1' },
-      { member_key: 'efc:AU-3', belt_to: '1st Dan Black Belt', token: 'tok3', day_id: 'D1' }
+      { member_key: 'efc:M1', belt_to: '1st Dan Black Belt', token: 'tok1', day_id: 'D1' },
+      { member_key: 'efc:M2', belt_to: '1st Dan Black Belt', token: 'tok2', day_id: 'D1' },
+      { member_key: 'efc:M3', belt_to: '1st Dan Black Belt', token: 'tok3', day_id: 'D1' }
+    ],
+    // Students link to EFC by reference code (efc_ref); booking entries are keyed by the EFC member id.
+    efc_members: [
+      { member_key: 'M1', efc_reference: 'AU-1' },
+      { member_key: 'M2', efc_reference: 'AU-2' },
+      { member_key: 'M3', efc_reference: 'AU-3' }
     ],
     prep_roles: [{ email: 'grader@ama.test', role: 'grading' }]
   };
