@@ -1,0 +1,216 @@
+// @ts-nocheck
+// Black Belt Prep: the grading-enrolment nurture sender (update 19 + 20).
+//
+// Deploy as an Edge Function named "nurture", with JWT verification OFF (it checks the caller itself).
+// Secrets (Edge Functions > Secrets): the same GoHighLevel ones as the "ghl" function — GHL_TOKEN, GHL_LOCATION_ID,
+// optional GHL_TEST="1" to log without sending — plus NURTURE_CRON (a shared secret the scheduled job sends in the
+// x-nurture-cron header). A Supabase cron job (prep-update-20.sql) POSTs { action: "run" } here every 15 minutes.
+//
+// Requests (POST, JSON):
+//   { action: "run" }                      the scheduled job (needs the x-nurture-cron header): send everything due
+//   { action: "test", step_code, phone?, email? }   staff: send one step to themselves with sample details
+//   { action: "check" }                    staff: is GoHighLevel set up?
+//
+// Nothing sends unless a cycle has a started, un-paused run (prep_nurture_runs). Before every send the student is
+// re-checked: paid or waived -> the enrolment track stops; stopped/skipped/paused -> skipped; not grading -> gone.
+// Messages are logged in prep_nurture_log, unique per (cycle, student, step), so nothing is ever sent twice.
+
+const API = 'https://services.leadconnectorhq.com';
+const SITE = 'https://app.train-ama.com/';
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-nurture-cron', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
+const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, 'Content-Type': 'application/json' } });
+const fail = (m, s = 400) => json({ error: m }, s);
+
+// Dates are handled as plain YYYY-MM-DD in Sydney time; messages have their own send_at time of day.
+const sydParts = (now, opts) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney', ...opts }).format(now);
+export const sydToday = now => sydParts(now, { year: 'numeric', month: '2-digit', day: '2-digit' });
+export const sydTime = now => new Intl.DateTimeFormat('en-GB', { timeZone: 'Australia/Sydney', hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
+export const addDays = (ymd, n) => { const d = new Date(String(ymd).slice(0, 10) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + Number(n || 0)); return d.toISOString().slice(0, 10); };
+export const longDate = ymd => { if (!ymd) return ''; const [y, m, d] = String(ymd).slice(0, 10).split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).replace(',', ''); };
+export const timeReached = (sendAt, nowHHMM) => String(nowHHMM) >= String(sendAt || '00:00').slice(0, 5);
+const first = n => String(n || '').trim().split(/\s+/)[0] || '';
+export function phoneE164(p) { let s = String(p || '').replace(/[^\d+]/g, ''); if (!s) return null; if (s.startsWith('+')) return /^\+\d{8,15}$/.test(s) ? s : null; if (s.startsWith('61') && s.length >= 11) return '+' + s; if (s.startsWith('0') && s.length === 10) return '+61' + s.slice(1); if (s.length === 9 && s.startsWith('4')) return '+61' + s; return null; }
+
+// Fill a template. {essay} / {essay_bullet} appear only when the belt still needs an essay; the rest are plain fields.
+export function render(tpl, v, needsEssay) {
+  const essay = needsEssay ? `${v.first_name}'s black belt essay is also due before grading — it's on the same personal link.\n\n` : '';
+  const bullet = needsEssay ? `\n- Essay: submit it before grading through ${v.first_name}'s personal link.` : '';
+  let out = String(tpl || '').replace(/\{essay\}/g, essay).replace(/\{essay_bullet\}/g, bullet);
+  out = out.replace(/\{(\w+)\}/g, (m, k) => (v[k] != null ? v[k] : ''));
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+const nl2br = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(/\n/g, '<br>');
+
+export async function handle(req, db, env = {}, http = fetch) {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method !== 'POST') return fail('Use POST.', 405);
+  const ready = !!(env.GHL_TOKEN && env.GHL_LOCATION_ID), testing = env.GHL_TEST === '1';
+
+  const ghl = async (path, opts = {}, version = '2021-07-28') => {
+    const r = await http(API + path, { ...opts, headers: { Authorization: 'Bearer ' + env.GHL_TOKEN, Version: version, Accept: 'application/json', 'Content-Type': 'application/json' } });
+    const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) { /* not JSON */ }
+    if (!r.ok) throw new Error(j.message ? [].concat(j.message).join(', ') : `GoHighLevel said ${r.status}`);
+    return j;
+  };
+  const contactFor = async m => {
+    const phone = phoneE164(m.phone);
+    for (const [k, v] of [['number', phone], ['email', m.email]]) {
+      if (!v) continue;
+      const r = await ghl(`/contacts/search/duplicate?locationId=${encodeURIComponent(env.GHL_LOCATION_ID)}&${k}=${encodeURIComponent(v)}`, { method: 'GET' });
+      if (r.contact && r.contact.id) return r.contact.id;
+    }
+    const parts = String(m.full_name || '').trim().split(/\s+/);
+    const r = await ghl('/contacts/', { method: 'POST', body: JSON.stringify({ locationId: env.GHL_LOCATION_ID, firstName: parts[0] || '', lastName: parts.slice(1).join(' '), ...(phone ? { phone } : {}), ...(m.email ? { email: m.email } : {}), tags: ['black belt grading'], source: 'Black belt grading enrolment' }) });
+    return (r.contact || {}).id;
+  };
+  const sendSms = async (cid, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'SMS', contactId: cid, message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
+  const sendEmail = async (cid, subject, text) => { const r = await ghl('/conversations/messages', { method: 'POST', body: JSON.stringify({ type: 'Email', contactId: cid, subject, html: nl2br(text), message: text }) }, '2021-04-15'); return r.messageId || r.id || null; };
+
+  try {
+    const raw = await req.text();
+    let body = {}; try { body = JSON.parse(raw || '{}'); } catch (e) { /* not JSON */ }
+
+    if (body.action === 'check') return json({ ready: ready || testing, testing });
+
+    // ---- Staff: send one step to themselves, with sample details, to proof it ----
+    if (body.action === 'test') {
+      const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      const { data: who } = token ? await db.auth.getUser(token) : { data: null };
+      const me = who && who.user && who.user.email ? who.user.email.toLowerCase() : null;
+      if (!me) return fail('Sign in first.', 401);
+      const { data: roleRows } = await db.from('prep_roles').select('role').eq('email', me);
+      const roles = (roleRows || []).map(r => r.role);
+      if (!roles.some(r => ['admin', 'grading'].includes(r))) return fail('Your login cannot send test messages.', 403);
+      const { data: step } = await db.from('prep_nurture_steps').select('*').eq('code', String(body.step_code || '')).maybeSingle();
+      if (!step) return fail('Unknown step.', 404);
+      if (step.channel === 'call') return json({ ok: true, skipped: 'This step is the phone call, nothing to send.' });
+      const { data: cs } = await db.from('prep_settings').select('prep_session_date').eq('id', 1).maybeSingle();
+      const sample = { first_name: 'Sam', name: 'Sam Lee', belt: '1st Dan Black Belt', current_belt: 'Probationary Black Belt', grading_date: longDate('2026-12-05'), link: SITE + 'b#sampletoken', prep_time: '10:30am to 12:30pm' };
+      const text = render(step.body, sample, true), subject = step.subject ? render(step.subject, sample, true) : '[test]';
+      if (!(ready || testing)) return fail('GoHighLevel is not set up yet.', 409);
+      const phone = phoneE164(body.phone), email = body.email || null;
+      if (step.channel === 'email' && !email) return fail('No email to send the test to.');
+      if (step.channel === 'sms' && !phone) return fail('No mobile to send the test to.');
+      if (testing && !ready) return json({ ok: true, test: true, subject, text });
+      const cid = await contactFor({ full_name: 'AMA test', email, phone });
+      if (step.channel === 'email') await sendEmail(cid, subject, text); else await sendSms(cid, text);
+      return json({ ok: true, sent: true });
+    }
+
+    // ---- The scheduled run ----
+    if (body.action !== 'run') return fail('Unknown action.');
+    const { data: okCron } = await db.rpc('prep_nurture_cron_ok', { p_secret: req.headers.get('x-nurture-cron') || '' });
+    if (okCron !== true) return fail('Not allowed.', 403);
+
+    const now = body._now ? new Date(body._now) : new Date();
+    const today = sydToday(now), tnow = sydTime(now);
+    const { data: cs } = await db.from('prep_settings').select('prep_session_date, prep_session_venue, prep_session_cost, nurture_deadline').eq('id', 1).maybeSingle();
+    const { data: steps } = await db.from('prep_nurture_steps').select('*').eq('active', true);
+    const enrolSteps = (steps || []).filter(s => s.track === 'enrol' && (s.channel === 'sms' || s.channel === 'email'));
+    const bookedSteps = (steps || []).filter(s => s.track === 'booked' && (s.channel === 'sms' || s.channel === 'email'));
+    const callStep = (steps || []).find(s => s.track === 'enrol' && s.channel === 'call');
+    const { data: tgroups } = await db.from('prep_time_groups').select('*');
+    const { data: runs } = await db.from('prep_nurture_runs').select('*').eq('paused', false).not('started_at', 'is', null);
+
+    const out = { sent: 0, skipped: 0, failed: 0, calls: 0 };
+    const sendStep = async (step, cycle, student_id, vars, phone, email, needsEssay) => {
+      const text = render(step.body, vars, needsEssay), subject = step.subject ? render(step.subject, vars, needsEssay) : null;
+      const to = step.channel === 'email' ? email : phoneE164(phone);
+      const logRow = (status, extra = {}) => db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id, step_code: step.code, channel: step.channel, status, ...extra });
+      if (!to) { await logRow('failed', { error: step.channel === 'email' ? 'no email on file' : 'no mobile on file' }); out.failed++; return; }
+      if (testing && !ready) { await logRow('sent', { ghl_message_id: 'test' }); out.sent++; return; }
+      try {
+        const cid = await contactFor({ full_name: vars.name, email, phone });
+        const id = step.channel === 'email' ? await sendEmail(cid, subject, text) : await sendSms(cid, text);
+        await logRow('sent', { ghl_message_id: id }); out.sent++;
+      } catch (e) { await logRow('failed', { error: String(e.message || e).slice(0, 500) }); out.failed++; }
+    };
+
+    for (const run of runs || []) {
+      const cycle = run.cycle_id;
+      const { data: cands } = await db.from('prep_overview').select('student_id, full_name, belt_rank, is_grading, grading_to, grading_fee_status').eq('cycle_id', cycle).eq('is_grading', true);
+      if (!cands || !cands.length) continue;
+      const ids = cands.map(c => c.student_id);
+      const { data: studs } = await db.from('prep_students').select('student_id, full_name, belt_rank, efc_ref, contact_email, contact_phone').in('student_id', ids);
+      const studBy = Object.fromEntries((studs || []).map(s => [s.student_id, s]));
+      const { data: states } = await db.from('prep_nurture_state').select('*').eq('cycle_id', cycle);
+      const stateBy = Object.fromEntries((states || []).map(s => [s.student_id, s]));
+      const { data: logs } = await db.from('prep_nurture_log').select('student_id, step_code').eq('cycle_id', cycle);
+      const done = new Set((logs || []).map(l => l.student_id + '|' + l.step_code));
+      const { data: eqs } = await db.from('prep_essay_questions').select('target_rank');
+      const essayRanks = new Set((eqs || []).map(e => e.target_rank));
+      const { data: essays } = await db.from('prep_essays').select('student_id, target_rank, status').eq('cycle_id', cycle);
+      const essaySt = Object.fromEntries((essays || []).map(e => [e.student_id + '|' + e.target_rank, e.status]));
+      const { data: bdays } = await db.from('cb_days').select('day_id, grading_date, belts').eq('prep_cycle_id', cycle).eq('bb', true);
+      const dayBy = Object.fromEntries((bdays || []).map(d => [d.day_id, d]));
+      const er = (bdays && bdays.length) ? await db.from('cb_entries').select('member_key, belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)) : { data: [] };
+      const entByRefRank = {};
+      for (const e of er.data || []) if (e.member_key && String(e.member_key).startsWith('efc:')) entByRefRank[e.member_key.slice(4) + '|' + e.belt_to] = e;
+
+      for (const c of cands) {
+        const s = studBy[c.student_id] || {};
+        const target = c.grading_to;
+        const paid = ['paid', 'waived'].includes(c.grading_fee_status);
+        let st = stateBy[c.student_id];
+        if (!st) { await db.from('prep_nurture_state').insert({ cycle_id: cycle, student_id: c.student_id, joined_on: today }); st = { joined_on: today }; }
+        if (st.stopped || st.skipped) continue;
+        const joined = st.joined_on || today;
+        const ent = entByRefRank[(s.efc_ref || '') + '|' + target] || null;
+        const gday = ent ? dayBy[ent.day_id] : null;
+        const gradingYmd = st.grading_date_override || (gday && gday.grading_date) || null;
+        const link = ent && ent.token ? (SITE + 'b#' + ent.token) : '';
+        const prepTime = (tgroups || []).filter(g => (g.ranks || []).includes(target)).map(g => g.time_label).join(' and ');
+        const needsEssay = essayRanks.has(target) && !['submitted', 'reviewed'].includes(essaySt[c.student_id + '|' + target] || '');
+        const vars = { first_name: first(s.full_name || c.full_name), name: s.full_name || c.full_name, belt: target || '', current_belt: s.belt_rank || c.belt_rank || '', grading_date: longDate(gradingYmd), link, prep_time: prepTime };
+        const phone = s.contact_phone, email = s.contact_email;
+
+        if (!paid) {
+          const pausedNow = st.paused_until && String(st.paused_until) >= today;
+          for (const step of enrolSteps) {
+            const key = c.student_id + '|' + step.code;
+            if (done.has(key)) continue;
+            if (!step.send_on || String(step.send_on) > today || String(step.send_on) < String(joined)) continue;
+            if (!timeReached(step.send_at, tnow)) continue;
+            if (pausedNow) continue;
+            await sendStep(step, cycle, c.student_id, vars, phone, email, needsEssay); done.add(key);
+          }
+          if (callStep && callStep.send_on && String(callStep.send_on) <= today) {   // the call list is everyone still unpaid, regardless of when they joined
+            const { data: ex } = await db.from('prep_calls').select('call_id').eq('cycle_id', cycle).eq('student_id', c.student_id).eq('reason', 'day12').maybeSingle();
+            if (!ex) { await db.from('prep_calls').insert({ cycle_id: cycle, student_id: c.student_id, reason: 'day12', callback_on: today }); out.calls++; }
+          }
+        } else {
+          for (const step of enrolSteps) {
+            const key = c.student_id + '|' + step.code;
+            if (done.has(key)) continue;
+            if (!step.send_on || String(step.send_on) > today || String(step.send_on) < String(joined)) continue;
+            await db.from('prep_nurture_log').insert({ cycle_id: cycle, student_id: c.student_id, step_code: step.code, channel: step.channel, status: 'skipped_paid' });
+            done.add(key); out.skipped++;
+          }
+          for (const step of bookedSteps) {
+            const key = c.student_id + '|' + step.code;
+            if (done.has(key)) continue;
+            let dueYmd = null;
+            if (step.anchor === 'on_payment') dueYmd = today;
+            else if (step.anchor === 'prep_session') dueYmd = (cs && cs.prep_session_date) ? addDays(cs.prep_session_date, step.offset_days) : null;
+            else if (step.anchor === 'grading_day') dueYmd = gradingYmd ? addDays(gradingYmd, step.offset_days) : null;
+            if (!dueYmd) continue;
+            if (step.anchor === 'on_payment') { if (gradingYmd && String(gradingYmd) < today) continue; }
+            else { if (String(dueYmd) !== today || !timeReached(step.send_at, tnow)) continue; }
+            await sendStep(step, cycle, c.student_id, vars, phone, email, needsEssay); done.add(key);
+          }
+        }
+      }
+    }
+    return json({ ok: true, ...out });
+  } catch (e) {
+    console.error(e);
+    return fail(String(e && e.message || e), 500);
+  }
+}
+
+if (typeof Deno !== 'undefined') {
+  const { createClient } = await import('npm:@supabase/supabase-js@2.45.4');
+  const db = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
+  const env = { GHL_TOKEN: Deno.env.get('GHL_TOKEN'), GHL_LOCATION_ID: Deno.env.get('GHL_LOCATION_ID'), GHL_TEST: Deno.env.get('GHL_TEST') };
+  Deno.serve(req => handle(req, db, env));
+}
