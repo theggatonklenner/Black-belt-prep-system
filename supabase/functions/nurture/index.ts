@@ -3,8 +3,8 @@
 //
 // Deploy as an Edge Function named "nurture", with JWT verification OFF (it checks the caller itself).
 // Secrets (Edge Functions > Secrets): the same GoHighLevel ones as the "ghl" function — GHL_TOKEN, GHL_LOCATION_ID,
-// optional GHL_TEST="1" to log without sending — plus NURTURE_CRON (a shared secret the scheduled job sends in the
-// x-nurture-cron header). A Supabase cron job (prep-update-20.sql) POSTs { action: "run" } here every 15 minutes.
+// optional GHL_TEST="1" to log without sending. The scheduled job (prep-update-20.sql) POSTs { action: "run" } here
+// every 15 minutes with the x-nurture-cron header, checked against a Vault secret via prep_nurture_cron_ok.
 //
 // Requests (POST, JSON):
 //   { action: "run" }                      the scheduled job (needs the x-nurture-cron header): send everything due
