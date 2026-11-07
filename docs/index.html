@@ -699,7 +699,7 @@ const sheetHead = (title, sub = '') => `<div class="dlg-head"><div><h3>${esc(tit
 /* ---------- State ---------- */
 const state = {
   email: null, roles: [], view: 'dashboard', loaded: false,
-  settings: {}, readiness: [], grading: [], templates: [], certificates: [], cards: [], payments: [], sessionFees: [], gradingRates: [], gradingReady: false, classReqs: [], essays: [], essayQs: [], essaysReady: false, msgTemplates: [], messages: [], textsReady: false, polos: [], poloSet: {}, polosReady: false, po: { filter: 'topay', search: '', year: null }, danNumbers: [], danCounters: [], countersReady: true, danReady: true, students: [], cycles: [], sessions: [], enrolments: [], attendance: [], summary: [], overview: [], duplicates: [],
+  settings: {}, readiness: [], grading: [], templates: [], certificates: [], cards: [], payments: [], sessionFees: [], gradingRates: [], gradingReady: false, classReqs: [], essays: [], essayQs: [], essaysReady: false, msgTemplates: [], messages: [], textsReady: false, nurtureSteps: [], timeGroups: [], nurtureReady: false, polos: [], poloSet: {}, polosReady: false, po: { filter: 'topay', search: '', year: null }, danNumbers: [], danCounters: [], countersReady: true, danReady: true, students: [], cycles: [], sessions: [], enrolments: [], attendance: [], summary: [], overview: [], duplicates: [],
   att: { cycle: null, session: 1, search: '', belt: '', status: '', card: '', mode: 'sessions', selecting: false, selected: new Set() }
 };
 const has = (...r) => state.roles.includes('admin') || r.some(x => state.roles.includes(x));
@@ -771,6 +771,9 @@ async function loadAll() {
   state.textsReady = !mt.error; state.msgTemplates = mt.data || [];
   const ml = state.textsReady && has('instructor', 'grading') ? await sb.from('prep_messages').select('student_id, cycle_id, kind, status, sent_at, error').order('sent_at', { ascending: false }).limit(3000) : { data: [] };
   state.messages = ml.data || [];
+  // Grading enrolment nurture sequence (supabase/prep-update-19.sql)
+  const [nsq, tgq] = await Promise.all([sb.from('prep_nurture_steps').select('*').order('sort'), sb.from('prep_time_groups').select('*').order('sort')]);
+  state.nurtureReady = !nsq.error; state.nurtureSteps = nsq.data || []; state.timeGroups = tgq.data || [];
   // Polo shirt orders (supabase/prep-update-15.sql): grading and payments staff
   if (has('grading', 'payments')) {
     const [ps, po] = await Promise.all([sb.from('prep_polo_settings').select('*'), sb.from('prep_polo_orders').select('*').order('created_at')]);
@@ -3927,6 +3930,37 @@ async function renderMore() {
         ${Object.entries(MSG_KINDS).map(([k, t]) => `<div class="field"><label for="setMsg_${k}">${esc(t)}</label><textarea id="setMsg_${k}" data-msg="${k}" rows="3" maxlength="1000">${esc(msgTpl(k))}</textarea></div>`).join('')}
         <div class="row"><button type="button" class="btn sm" id="setTextCheck">Check the GoHighLevel link</button><span class="hint grow" id="setTextState"></span></div>
       </details></div>` : ''}
+      ${state.nurtureReady ? `<div class="section"><details><summary><b>Grading enrolment sequence</b> <span class="muted small">${state.nurtureSteps.length} messages</span></summary>
+        <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} {prep_time}. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
+        <div class="grid2">
+          <div class="field"><label for="setNurDeadline">Enrolment deadline</label><input type="date" id="setNurDeadline" value="${esc(S.nurture_deadline || '')}"></div>
+          <div class="field"><label for="setPrepDate">Final prep session date</label><input type="date" id="setPrepDate" value="${esc(S.prep_session_date || '')}"></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label for="setPrepVenue">Prep session venue</label><input type="text" id="setPrepVenue" value="${esc(S.prep_session_venue || '')}"></div>
+          <div class="field"><label for="setPrepCost">Prep session cost</label><input type="text" id="setPrepCost" value="${esc(S.prep_session_cost || '')}"></div>
+        </div>
+        ${['enrol', 'booked'].map(track => `<h4 style="margin:14px 0 4px">${track === 'enrol' ? 'Enrolment messages (before they pay)' : 'Booked-in messages (after they pay)'}</h4>
+          ${state.nurtureSteps.filter(s => s.track === track).map(s => `<div class="card" style="margin:6px 0" data-nstep="${esc(s.code)}">
+            <div class="row" style="justify-content:space-between"><b>${esc(s.label)}</b><label class="check" style="margin:0"><input type="checkbox" class="nurAct" ${s.active ? 'checked' : ''}> On</label></div>
+            <div class="grid2" style="margin-top:6px">
+              ${s.channel !== 'call' ? `<div class="field" style="margin:0"><label>Channel</label><select class="nurCh"><option value="sms"${s.channel === 'sms' ? ' selected' : ''}>SMS</option><option value="email"${s.channel === 'email' ? ' selected' : ''}>Email</option></select></div>` : '<div class="field" style="margin:0"><label>Channel</label><input type="text" value="Phone call" disabled></div>'}
+              <div class="field" style="margin:0"><label>Time of day</label><input type="time" class="nurAt" value="${esc(String(s.send_at || '').slice(0, 5))}"></div>
+            </div>
+            ${track === 'enrol' ? `<div class="field"><label>Send on</label><input type="date" class="nurOn" value="${esc(s.send_on || '')}"></div>`
+              : `<div class="grid2"><div class="field" style="margin:0"><label>Relative to</label><select class="nurAnchor"><option value="on_payment"${s.anchor === 'on_payment' ? ' selected' : ''}>When they pay</option><option value="prep_session"${s.anchor === 'prep_session' ? ' selected' : ''}>Prep session day</option><option value="grading_day"${s.anchor === 'grading_day' ? ' selected' : ''}>Grading day</option></select></div>
+                <div class="field" style="margin:0"><label>Days offset</label><input type="number" class="nurOff" step="1" value="${s.offset_days ?? 0}"></div></div>`}
+            ${s.channel === 'email' ? `<div class="field"><label>Subject</label><input type="text" class="nurSubj" value="${esc(s.subject || '')}"></div>` : ''}
+            ${s.channel !== 'call' ? `<div class="field"><label>Message</label><textarea class="nurBody" rows="${s.channel === 'email' ? 6 : 3}" maxlength="4000">${esc(s.body || '')}</textarea></div>` : '<p class="hint">The Day 12 phone call is handled on the calls list — no message is sent.</p>'}
+            ${s.channel !== 'call' ? `<label class="check"><input type="checkbox" class="nurEssay" ${s.essay_only ? 'checked' : ''}> Only send when the belt needs an essay that isn't in yet</label>` : ''}
+          </div>`).join('')}`).join('')}
+        <h4 style="margin:14px 0 4px">Final prep session time groups</h4>
+        <p class="hint" style="margin:4px 0">Each student sees every group whose ranks include the belt they're going for ({prep_time}). One rank per line.</p>
+        ${state.timeGroups.map(g => `<div class="grid2" data-tgroup="${esc(g.group_id)}" style="margin:4px 0">
+          <div class="field" style="margin:0"><label>Time</label><input type="text" class="tgLabel" value="${esc(g.time_label)}"></div>
+          <div class="field" style="margin:0"><label>Ranks (one per line)</label><textarea class="tgRanks" rows="3">${esc((g.ranks || []).join('\n'))}</textarea></div></div>`).join('')}
+        <div class="field" style="margin-top:10px"><label>Calls list key (for Mark's hub)</label><input type="text" value="${esc(S.nurture_hub_key || '')}" readonly onclick="this.select()"><p class="hint">Mark's hub uses this to pull the Black belt calls list. Keep it private.</p></div>
+      </details></div>` : ''}
       ${state.essaysReady ? `<div class="section"><details${state.essayQs.length ? '' : ' open'}><summary><b>Essay questions</b> <span class="muted small">${state.essayQs.length} of ${ESSAY_RANKS.length} set</span></summary>
         <p class="hint" style="margin:8px 0">The essay question for each belt (the Dans only; Probationary Black Belt has no essay), and an optional minimum number of words. Students see it on their personal link.</p>
         ${ESSAY_RANKS.map((b, i) => `<div class="field"><label for="setEQ${i}">${esc(b)}</label><textarea id="setEQ${i}" data-eq="${esc(b)}" rows="2" maxlength="2000" placeholder="Not set">${esc((essayQ(b) || {}).question || '')}</textarea>
@@ -3973,6 +4007,23 @@ async function renderMore() {
         const k = inp.dataset.msg, v = inp.value.trim();
         if (!v) throw new Error(`${MSG_KINDS[k]}: the message can't be empty.`);
         if (v !== msgTpl(k)) await run(sb.from('prep_message_templates').update({ body: v, updated_at: new Date().toISOString() }).eq('kind', k));
+      }
+      if (state.nurtureReady) {
+        await run(sb.from('prep_settings').update({ nurture_deadline: $('#setNurDeadline').value || null, prep_session_date: $('#setPrepDate').value || null, prep_session_venue: $('#setPrepVenue').value.trim(), prep_session_cost: $('#setPrepCost').value.trim() }).eq('id', 1));
+        for (const card of $$('#setForm [data-nstep]')) {
+          const code = card.dataset.nstep, s = state.nurtureSteps.find(x => x.code === code); if (!s) continue;
+          const upd = { active: card.querySelector('.nurAct').checked, send_at: card.querySelector('.nurAt').value || '10:00', updated_at: new Date().toISOString() };
+          const ch = card.querySelector('.nurCh'); if (ch) upd.channel = ch.value;
+          if (s.track === 'enrol') { const on = card.querySelector('.nurOn'); upd.send_on = (on && on.value) ? on.value : null; }
+          else { const a = card.querySelector('.nurAnchor'), o = card.querySelector('.nurOff'); if (a) upd.anchor = a.value; if (o) upd.offset_days = Math.trunc(+o.value || 0); }
+          const subj = card.querySelector('.nurSubj'); if (subj) upd.subject = subj.value.trim() || null;
+          const bod = card.querySelector('.nurBody'); if (bod) { if (!bod.value.trim()) throw new Error(`${s.label}: the message can't be empty.`); upd.body = bod.value; }
+          await run(sb.from('prep_nurture_steps').update(upd).eq('code', code));
+        }
+        for (const row of $$('#setForm [data-tgroup]')) {
+          const id = row.dataset.tgroup, ranks = row.querySelector('.tgRanks').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+          await run(sb.from('prep_time_groups').update({ time_label: row.querySelector('.tgLabel').value.trim(), ranks, updated_at: new Date().toISOString() }).eq('group_id', id));
+        }
       }
       for (const inp of $$('#setForm [data-eq]')) {
         const rank = inp.dataset.eq, cur = essayQ(rank), qv = inp.value.trim(), mn = $('#setForm [data-eqmin="' + CSS.escape(rank) + '"]').value, min = mn === '' ? null : Number(mn);
