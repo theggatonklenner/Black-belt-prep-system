@@ -2841,7 +2841,7 @@ async function loadBbBooking(cid) {
   const prev = bbData[cid] && bbData[cid].sel, creating = bbData[cid] && bbData[cid].creating;
   const day = list.find(d => d.day_id === prev) || list[0] || null;   // keep the chosen day across re-renders
   let entries = [];
-  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_to, token, booked_at, paid, paid_how, efc_by_hand, result').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
+  if (day) { const { data: es, error: e2 } = await sb.from('cb_entries').select('entry_id, member_key, full_name, belt_from, belt_to, token, booked_at, booking_error, paid, paid_how, efc_by_hand, efc_by_hand_done_at, checked_in_at, result, late_ok_until').eq('day_id', day.day_id); if (e2) throw e2; entries = es || []; }
   const tokens = {};   // efc_ref -> booking token, so each candidate's invite text can carry their own link
   for (const e of entries) if (e.member_key && e.member_key.startsWith('efc:') && e.token) tokens[e.member_key.slice(4)] = e.token;
   bbData[cid] = { days: list, sel: day ? day.day_id : null, day, entries, tokens, creating };
@@ -2865,7 +2865,7 @@ async function renderBbBooking(c) {
     if ($('#bbCancelNew')) $('#bbCancelNew').onclick = () => { bbData[cid].creating = false; renderBbBooking(c); };
     return;
   }
-  const booked = entries.filter(e => e.booked_at).length, paid = entries.filter(e => e.paid).length, byHand = entries.filter(e => e.efc_by_hand).length;
+  const n = k => entries.filter(k).length;
   const picker = days.length > 1 ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">${days.map(d => `<button class="btn sm ${d.day_id === day.day_id ? 'primary' : ''}" data-bbday="${d.day_id}">${esc(d.grading_date || 'day')}${d.closed ? ' (closed)' : ''}</button>`).join('')}</div>` : '';
   const venues = (day.schools && day.schools.length ? day.schools : BB_SCHOOLS);
   const bts = day.belt_times || {};
@@ -2878,23 +2878,32 @@ async function renderBbBooking(c) {
       ${venues.map(v => `<details class="bbVenue" style="margin:6px 0"><summary>${esc(v)}</summary>
         <div class="grid2" style="margin-top:6px">${(day.belts || []).map(b => `<div class="field" style="margin:0"><label>${esc(b)}</label><input type="text" class="bbSB" data-loc="${esc(v)}" data-belt="${esc(b)}" value="${esc(sbs[v] && sbs[v][b] ? sbs[v][b] : '')}" autocomplete="off" placeholder="session ID"></div>`).join('')}</div>
       </details>`).join('')}</div>`;
-  box.innerHTML = `<div class="view-head"><h3>EFC booking</h3><div class="row" style="gap:6px"><button class="btn sm" id="bbNew">New day</button><button class="btn sm" id="bbSync">Sync candidates</button></div></div>
+  const facts = [day.grading_date ? fmt(day.grading_date, { weekday: 'long', day: 'numeric', month: 'long' }) : '', (day.schools || []).join(', ') || day.location, day.closed ? 'Finished' : ''].filter(Boolean);
+  box.innerHTML = `<div class="view-head"><h3>Black belt grading</h3><div class="row" style="gap:6px"><button class="btn sm" id="bbNew">New day</button><button class="btn sm" id="bbSync">Sync candidates</button></div></div>
     ${picker}
-    <p class="hint">${entries.length} on the day · ${booked} booked · ${paid} paid${byHand ? ` · ${byHand} to book in EFC by hand` : ''}.</p>
-    ${bbDetailFields(c, day)}
-    ${times}
-    ${grid}
-    <div class="row"><button class="btn primary sm" id="bbSaveDay">Save</button></div>
+    <p class="sub">${facts.map(esc).join(' · ')}</p>
+    <div class="tally" style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0">
+      ${[['', entries.length, 'candidates'], ['', n(e => e.booked_at), 'booked'], ['', n(e => e.paid), 'paid'], ['', n(e => e.checked_in_at), 'here'], ['', n(e => e.result && e.result !== 'retest'), 'passed']].map(([, v, l]) => `<div><b>${v}</b> <span class="muted small">${l}</span></div>`).join('')}
+    </div>
+    <details class="section"${entries.length ? '' : ' open'}><summary><b>Edit day</b> <span class="muted small">date, schools, belts, sessions, times</span></summary>
+      ${bbDetailFields(c, day)}
+      ${times}
+      ${grid}
+      <div class="row"><button class="btn primary sm" id="bbSaveDay">Save day</button></div></details>
     <ul class="list" id="bbList">${entries.length ? entries.map(bbEntryRow).join('') : '<li><div class="empty">No candidates on the day yet — put people forward for grading, then tap Sync candidates.</div></li>'}</ul>`;
   $$('[data-bbday]').forEach(b => b.onclick = () => { bbData[cid].sel = b.dataset.bbday; renderBbBooking(c); });
   $('#bbNew').onclick = () => { bbData[cid].creating = true; renderBbBooking(c); };
   $('#bbSync').onclick = () => bbSync(c, day);
   $('#bbSaveDay').onclick = () => bbSaveDay(c, day);
-  $$('#bbList [data-bblink]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(bbLink(b.dataset.bblink)); toast('Booking link copied'); } catch (e) { toast('Copy failed'); } });
-  $$('#bbList [data-bbpay]').forEach(b => b.onclick = () => bbRecordPaid(c, b.dataset.bbpay));
-  $$('#bbList [data-bbremove]').forEach(b => b.onclick = () => bbRemoveEntry(c, b.dataset.bbremove, b.dataset.bbname));
+  $$('#bbList [data-bbentry]').forEach(b => b.onclick = () => openBbEntry(c, b.dataset.bbentry));
 }
+// A black belt candidate on a grading day: who they're grading to, and their booking/paid/result status.
+function bbCandFor(e) { return (state.students || []).find(s => s.efc_ref && ('efc:' + s.efc_ref) === e.member_key) || null; }
 function bbEntryRow(e) {
+  const tags = [e.result ? tag(e.result === 'retest' ? 'bad' : 'ok', label(e.result)) : `${e.checked_in_at ? tag('ok', 'Here') : ''}${e.booked_at ? (e.efc_by_hand && !e.efc_by_hand_done_at ? tag('warn', 'Book by hand') : tag('ok', 'Booked')) : tag('', 'Not booked')}${e.paid ? tag('ok', 'Paid') : e.booked_at ? tag('warn', 'Unpaid') : ''}`].filter(Boolean).join('');
+  return `<li><button class="item" data-bbentry="${esc(e.entry_id)}"><div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">to ${esc(e.belt_to || '')}</div></div><div class="side"><span class="tags">${tags}</span></div></button></li>`;
+}
+function bbEntryRowOld(e) {
   const tags = [e.result ? tag(e.result === 'passed' ? 'ok' : '', label(e.result)) : '', e.paid ? tag('ok', 'Paid') : '',
     e.booked_at ? (e.efc_by_hand ? tag('warn', 'Book by hand') : tag('present', 'Booked')) : tag('', 'Not booked')].filter(Boolean).join('');
   return `<li><div class="item" style="cursor:default"><div class="main"><div class="name">${esc(e.full_name)}</div><div class="meta">${esc(e.belt_to || '')} ${tags}</div></div>
@@ -2939,6 +2948,52 @@ async function bbRecordPaid(c, entryId) {
       sheet.close(); toast(res && res.byHand ? 'Paid — book this one into EFC by hand' : 'Paid & booked'); await renderBbBooking(c);
     } catch (e) { $$('[data-bbhow]').forEach(x => x.disabled = false); toast(errMsg(e), 6000); }
   });
+}
+// A candidate's grading-day card: booking, payment, result, link — the black belt version of the coloured day entry.
+function openBbEntry(c, entryId) {
+  const cid = c.cycle_id, data = bbData[cid] || {}, e = (data.entries || []).find(x => x.entry_id === entryId); if (!e) return;
+  const day = data.day, s = bbCandFor(e), now = () => new Date().toISOString();
+  const at = iso => iso ? new Date(iso).toLocaleString('en-AU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  const link = e.token ? bbLink(e.token) : '';
+  const booking = e.efc_by_hand && e.booked_at ? (e.efc_by_hand_done_at ? `Booked by hand in EFC, ${at(e.efc_by_hand_done_at)}` : `<span class="bad-text">Booked here, but EFC can't book them automatically — book them in EFC by hand, then press Done in EFC.</span>`)
+    : e.booked_at ? `Booked ${at(e.booked_at)}` : e.booking_error ? `<span class="bad-text">Failed: ${esc(e.booking_error)}</span>` : 'Not booked yet';
+  const RES = { pass: 'Passed', distinction: 'Distinction', retest: 'Retest' };
+  openSheet(`<div class="body">${sheetHead(e.full_name, 'Grading to ' + (e.belt_to || ''))}
+    <dl class="kv" style="margin:0 0 10px">
+      <dt>Booking</dt><dd>${booking}</dd>
+      <dt>Paid</dt><dd>${e.paid ? `<span class="tag ok">Paid${e.paid_how === 'card' ? ' by card' : e.paid_how ? ' (' + esc(e.paid_how) + ')' : ''}</span>` : '<span class="tag warn">Unpaid</span>'}</dd>
+      <dt>Here</dt><dd>${e.checked_in_at ? 'Checked in ' + at(e.checked_in_at) : 'Not yet'}</dd>
+      <dt>Result</dt><dd>${e.result ? RES[e.result] : 'None yet'}</dd>
+      ${s ? `<dt>Mobile</dt><dd>${esc(s.contact_phone || '—')}</dd><dt>Email</dt><dd>${esc(s.contact_email || '—')}</dd>` : ''}
+    </dl>
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      ${!e.paid ? '<button class="btn primary sm" data-bba="pay">Record payment</button>' : (e.paid_how !== 'card' ? '<button class="btn sm" data-bba="unpaid">Mark unpaid</button>' : '')}
+      ${e.efc_by_hand && !e.efc_by_hand_done_at ? '<button class="btn sm" data-bba="byhand">Done in EFC</button>' : ''}
+      ${!e.booked_at ? '<button class="btn sm" data-bba="booked">Mark booked</button>' : '<button class="btn sm" data-bba="unbook">Clear booking</button>'}
+      <button class="btn sm" data-bba="check">${e.checked_in_at ? 'Clear check-in' : 'Check in'}</button>
+    </div>
+    <div class="field" style="margin-top:10px"><span class="label">Result</span>
+      <div class="row" style="flex-wrap:wrap;gap:6px">${Object.entries(RES).map(([k, t]) => `<button class="btn sm ${e.result === k ? 'primary' : ''}" data-bbres="${k}">${t}</button>`).join('')}${e.result ? '<button class="btn sm" data-bbres="">Clear</button>' : ''}</div></div>
+    ${link ? `<div class="field" style="margin-top:10px"><span class="label">Booking link</span><input type="text" value="${esc(link)}" readonly onclick="this.select()"><div class="row" style="gap:6px"><button class="btn sm" data-bba="copy">Copy link</button><button class="btn sm" data-bba="newlink">Issue new link</button></div></div>` : ''}
+    <div class="dlg-actions"><button type="button" class="btn danger" data-bba="remove" style="margin-right:auto">Take off this day</button><button type="button" class="btn" data-close>Close</button></div></div>`);
+  const refresh = async () => { await renderBbBooking(c); openBbEntry(c, entryId); };
+  const change = async (f, msg) => { try { await run(sb.from('cb_entries').update(f).eq('entry_id', e.entry_id), msg); await refresh(); } catch (er) { toast(errMsg(er), 6000); } };
+  const act = {
+    pay: () => { sheet.close(); bbRecordPaid(c, e.entry_id); },
+    unpaid: async () => { try { await run(sb.rpc('cb_set_paid', { p_entry: e.entry_id, p_paid: false }), 'Marked unpaid'); await refresh(); } catch (er) { toast(errMsg(er), 6000); } },
+    byhand: () => change({ efc_by_hand_done_at: now() }, 'Ticked off'),
+    booked: () => change({ booked_at: now(), booking_error: null }, 'Marked booked'),
+    unbook: () => change({ booked_at: null }, 'Booking cleared (cancel it in EFC too)'),
+    check: async () => { try { await run(sb.rpc('cb_check_in', { p_entry: e.entry_id, p_state: e.checked_in_at ? 'clear' : 'in' })); await refresh(); } catch (er) { toast(errMsg(er), 6000); } },
+    copy: async () => { try { await navigator.clipboard.writeText(link); toast('Link copied'); } catch (er) { toast('Copy failed'); } },
+    newlink: async () => {
+      const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(9)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      try { await run(sb.from('cb_entries').update({ token, late_ok_until: new Date(Date.now() + 48 * 3600 * 1000).toISOString() }).eq('entry_id', e.entry_id), 'New link issued'); try { await navigator.clipboard.writeText(bbLink(token)); toast('New link issued and copied'); } catch (_) {} await refresh(); } catch (er) { toast(errMsg(er), 6000); }
+    },
+    remove: () => { sheet.close(); bbRemoveEntry(c, e.entry_id, e.full_name); }
+  };
+  $$('[data-bba]').forEach(b => b.onclick = () => act[b.dataset.bba] && act[b.dataset.bba]());
+  $$('[data-bbres]').forEach(b => b.onclick = () => change(b.dataset.bbres ? { result: b.dataset.bbres, result_at: now(), result_by: state.email } : { result: null, result_at: null, result_by: null }, b.dataset.bbres ? 'Result saved' : 'Result cleared'));
 }
 // ---- The grading enrolment sequence: start/pause/skip, progress grid, test sends, and the calls list ----
 async function renderNurture(c) {
