@@ -18,7 +18,7 @@ const ok = (c, m) => { if (c) { passed++; console.log('  pass  ' + m); } else { 
 let t;
 function reset() {
   t = {
-    prep_settings: [{ id: 1, prep_session_date: '2026-11-21', prep_session_venue: 'Sydenham', prep_session_cost: '$60', nurture_deadline: '2026-11-21' }],
+    prep_settings: [{ id: 1, prep_session_date: '2026-11-21', prep_session_venue: 'Sydenham', prep_session_cost: '$60', nurture_deadline: '2026-11-21', nurture_hub_key: 'hub123' }],
     prep_nurture_steps: [
       { code: 'enrol_d1_sms', track: 'enrol', channel: 'sms', active: true, send_on: '2026-11-08', send_at: '10:00', anchor: null, offset_days: 0, subject: null, body: 'Hi {first_name}, enrol for {belt} on {grading_date}: {link} - AMA' },
       { code: 'enrol_d3_email', track: 'enrol', channel: 'email', active: true, send_on: '2026-11-10', send_at: '19:00', anchor: null, offset_days: 0, subject: 'Getting ready', body: 'Hi, getting {first_name} ready.{essay_bullet}\nThe AMA team' },
@@ -90,7 +90,7 @@ const logFor = (sid, code) => t.prep_nurture_log.find(l => l.student_id === sid 
 // ---- render() unit ----
 console.log('render()');
 ok(render('Hi {first_name}, {belt} on {grading_date}', { first_name: 'Sam', belt: '1st Dan', grading_date: 'Saturday 5 December' }, false) === 'Hi Sam, 1st Dan on Saturday 5 December', 'fields fill in');
-ok(render('Ready.{essay_bullet}\nEnd', { first_name: 'Sam' }, true).includes('- Essay: submit it before grading through Sam'), 'essay bullet shows when the belt needs an essay');
+ok(render('Ready.{essay_bullet}\nEnd', { first_name: 'Sam', essay_link: 'https://x/e/#tok' }, true).includes('https://x/e/#tok'), 'essay bullet shows their essay link when they need an essay');
 ok(!render('Ready.{essay_bullet}\nEnd', { first_name: 'Sam' }, false).includes('Essay'), 'essay bullet hidden when no essay needed');
 ok(addDays('2026-12-05', -2) === '2026-12-03', 'addDays works');
 ok(longDate('2026-12-05') === 'Saturday 5 December', 'longDate reads nicely');
@@ -105,6 +105,7 @@ let r = await (await run('2026-11-07T23:30:00Z')).json();   // Sydney 2026-11-08
 ok(logFor('S1', 'enrol_d1_sms') && logFor('S1', 'enrol_d1_sms').status === 'sent', 'an unpaid candidate is sent Day 1 on its date, after its time');
 ok(sentSms().some(c => c.body.message.includes('app.train-ama.com/b#tok1') && c.body.message.includes('Saturday 5 December')), '...the text has their personal link and grading date');
 ok(!logFor('S1', 'enrol_d3_email'), 'a later step (Day 3) is not sent early');
+ok(t.prep_essays.some(e => e.student_id === 'S1' && e.token && e.token.length >= 10), 'a candidate who needs an essay but has no link gets one made');
 
 // ---- B: idempotent ----
 const before = ghlCalls.length;
@@ -131,6 +132,21 @@ ok(!t.prep_calls.some(c => c.student_id === 'S2'), '...a paid candidate never go
 reset();
 const bad = await run('2026-11-07T23:30:00Z', {});
 ok(bad.status === 403, 'the run is refused without the cron secret');
+
+// ---- G: a reply pauses the student and raises a concern call; STOP opts out ----
+console.log('\nReplies');
+reset();
+const reply = (b, key = 'hub123') => handle(new Request('https://x/', { method: 'POST', body: JSON.stringify({ action: 'reply', key, phone: '0412000001', message: b }) }), db, env, http);
+let rr = await (await reply('I am a bit worried about the test')).json();
+ok(rr.matched === 1, 'a reply from a candidate\'s mobile is matched');
+let s1state = t.prep_nurture_state.find(s => s.student_id === 'S1');
+ok(!!(s1state && s1state.paused_until), 'the reply pauses that student');
+ok(t.prep_calls.some(cl => cl.student_id === 'S1' && cl.reason === 'concern'), '...and raises a concern call for an instructor');
+reset();
+await reply('STOP');
+ok(t.prep_nurture_state.find(s => s.student_id === 'S1' && s.stopped), 'STOP opts the student out of the sequence');
+const badReply = await reply('hi', 'wrong');
+ok(badReply.status === 403, 'a reply with the wrong key is refused');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

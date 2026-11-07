@@ -2940,6 +2940,78 @@ async function bbRecordPaid(c, entryId) {
     } catch (e) { $$('[data-bbhow]').forEach(x => x.disabled = false); toast(errMsg(e), 6000); }
   });
 }
+// ---- The grading enrolment sequence: start/pause/skip, progress grid, test sends, and the calls list ----
+async function renderNurture(c) {
+  const box = $('#grNurture'); if (!box) return;
+  if (!canGradeRole() || !state.nurtureReady) { box.hidden = true; return; }
+  const cid = c.cycle_id;
+  let runq, logq, stq, callq;
+  try { [runq, logq, stq, callq] = await Promise.all([
+    sb.from('prep_nurture_runs').select('*').eq('cycle_id', cid).maybeSingle(),
+    sb.from('prep_nurture_log').select('student_id, step_code, status').eq('cycle_id', cid),
+    sb.from('prep_nurture_state').select('*').eq('cycle_id', cid),
+    sb.from('prep_calls').select('*').eq('cycle_id', cid).eq('done', false)
+  ]); } catch (e) { box.hidden = true; return; }
+  if (state.view !== 'grading' || state.gr.cycle !== cid) return;
+  const run = runq.data, logs = logq.data || [], states = stq.data || [];
+  const calls = (callq.error ? [] : (callq.data || [])).map(cl => { const s = student(cl.student_id); return { ...cl, full_name: s ? s.full_name : cl.student_id, mobile: s ? s.contact_phone : null }; });
+  box.hidden = false;
+  const started = run && run.started_at, status = !started ? 'Not started' : run.paused ? 'Paused' : 'Running';
+  const cands = grRows().filter(x => x.e.is_grading).map(x => ({ id: x.s.student_id, name: x.s.full_name, paid: ['paid', 'waived'].includes((x.gp || {}).status) }));
+  const enrolSteps = state.nurtureSteps.filter(s => s.track === 'enrol' && s.channel !== 'call').sort((a, b) => a.sort - b.sort);
+  const logBy = {}; for (const l of logs) logBy[l.student_id + '|' + l.step_code] = l.status;
+  const stBy = {}; for (const s of states) stBy[s.student_id] = s;
+  const cell = st => st === 'sent' ? '✓' : st === 'skipped_paid' ? '$' : st === 'skipped_other' ? '–' : st === 'failed' ? '<span style="color:#b00">✗</span>' : '';
+  const shortH = s => (s.day ? 'D' + s.day : '') + (s.channel === 'email' ? 'e' : 's');
+  box.innerHTML = `<div class="view-head"><h3>Enrolment sequence</h3><span class="tag ${started && !run.paused ? 'present' : ''}">${status}</span></div>
+    <p class="hint">Automated texts and emails nudging put-forward candidates to enrol and pay, then booked-in reminders once they pay. Edit the wording in Settings. Nothing goes to anyone already paid.</p>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      ${!started ? '<button class="btn primary sm" id="nurStart">Start sequence</button>' : run.paused ? '<button class="btn primary sm" id="nurResume">Resume</button>' : '<button class="btn sm" id="nurPause">Pause</button>'}
+      <button class="btn sm" id="nurTest">Send test to me</button></div>
+    ${cands.length ? `<div style="overflow:auto;margin-top:10px"><table style="border-collapse:collapse;font-size:13px;width:100%">
+      <thead><tr><th style="text-align:left;padding:4px 8px">Candidate</th>${enrolSteps.map(s => `<th style="padding:4px 6px" title="${esc(s.label)}">${shortH(s)}</th>`).join('')}<th style="padding:4px 6px">Skip</th></tr></thead>
+      <tbody>${cands.map(x => `<tr><td style="padding:4px 8px;white-space:nowrap">${esc(x.name)}${x.paid ? ' <span class="tag ok">Paid</span>' : ''}</td>${enrolSteps.map(s => `<td align="center" style="padding:4px 6px">${cell(logBy[x.id + '|' + s.code])}</td>`).join('')}<td align="center"><input type="checkbox" class="nurSkip" data-sid="${esc(x.id)}" ${stBy[x.id] && stBy[x.id].skipped ? 'checked' : ''}></td></tr>`).join('')}</tbody></table></div>
+      <p class="hint">✓ sent · $ paid · – skipped · ✗ failed. Tick Skip to hold a student out.</p>` : '<p class="hint">No one is put forward for grading yet.</p>'}
+    ${calls.length ? `<h4 style="margin:12px 0 4px">Calls to make (${calls.length})</h4>
+      <ul class="list">${calls.map(cl => `<li><div class="item" style="cursor:default"><div class="main"><div class="name">${esc(cl.full_name || cl.student_id)}</div><div class="meta">${esc(cl.reason === 'concern' ? 'Replied: ' + (cl.note || '') : 'Not enrolled')}${cl.mobile ? ' · ' + esc(cl.mobile) : ''}</div></div>
+        <div class="row" style="flex-wrap:wrap;gap:4px">${cl.mobile ? `<a class="btn sm" href="tel:${esc(String(cl.mobile).replace(/[^\\d+]/g, ''))}">Call</a>` : ''}<button class="btn sm" data-nout="enrolling" data-sid="${esc(cl.student_id)}">Enrolling</button><button class="btn sm" data-nout="will_enrol" data-sid="${esc(cl.student_id)}">Will enrol</button><button class="btn sm" data-nout="no_answer" data-sid="${esc(cl.student_id)}">No answer</button><button class="btn sm danger" data-nout="not_grading" data-sid="${esc(cl.student_id)}">Not grading</button></div></div></li>`).join('')}</ul>` : ''}`;
+  if ($('#nurStart')) $('#nurStart').onclick = () => nurStart(c);
+  if ($('#nurPause')) $('#nurPause').onclick = () => nurSetPaused(c, true);
+  if ($('#nurResume')) $('#nurResume').onclick = () => nurSetPaused(c, false);
+  $('#nurTest').onclick = () => nurTest(c);
+  $$('.nurSkip').forEach(b => b.onclick = () => nurSkip(c, b.dataset.sid, b.checked));
+  $$('[data-nout]').forEach(b => b.onclick = () => nurOutcome(c, b.dataset.sid, b.dataset.nout));
+}
+async function nurStart(c) {
+  if (!await ask('Start the enrolment sequence for this cycle? Due messages will begin going out at their times (never to anyone already paid).', 'Start')) return;
+  try { await run(sb.from('prep_nurture_runs').upsert({ cycle_id: c.cycle_id, started_by: state.email, started_at: new Date().toISOString(), paused: false, deadline: state.settings.nurture_deadline || null }), 'Sequence started'); await renderNurture(c); } catch (e) { toast(errMsg(e), 6000); }
+}
+async function nurSetPaused(c, p) { try { await run(sb.from('prep_nurture_runs').update({ paused: p, updated_at: new Date().toISOString() }).eq('cycle_id', c.cycle_id), p ? 'Paused' : 'Resumed'); await renderNurture(c); } catch (e) { toast(errMsg(e), 6000); } }
+async function nurSkip(c, sid, on) { try { await run(sb.from('prep_nurture_state').upsert({ cycle_id: c.cycle_id, student_id: sid, skipped: on, updated_at: new Date().toISOString() }), on ? 'Held out' : 'Back in'); } catch (e) { toast(errMsg(e), 6000); } }
+async function nurOutcome(c, sid, outcome) {
+  try {
+    await run(sb.from('prep_calls').update({ outcome, done: ['enrolling', 'not_grading', 'wrong_number'].includes(outcome), updated_at: new Date().toISOString() }).eq('cycle_id', c.cycle_id).eq('student_id', sid).eq('done', false));
+    if (outcome === 'not_grading') { await run(sb.from('prep_enrolments').update({ is_grading: false }).eq('cycle_id', c.cycle_id).eq('student_id', sid)); await run(sb.from('prep_nurture_state').upsert({ cycle_id: c.cycle_id, student_id: sid, stopped: true, updated_at: new Date().toISOString() })); }
+    toast('Logged'); await loadAll(); renderGrading();
+  } catch (e) { toast(errMsg(e), 6000); }
+}
+async function nurTest(c) {
+  const steps = state.nurtureSteps.filter(s => s.channel !== 'call');
+  openSheet(`<div class="body">${sheetHead('Send a test to yourself', 'Pick a message and where to send it')}
+    <div class="field"><label for="nurTestStep">Message</label><select id="nurTestStep">${steps.map(s => `<option value="${esc(s.code)}">${esc(s.label)}</option>`).join('')}</select></div>
+    <div class="grid2"><div class="field" style="margin:0"><label for="nurTestPhone">Your mobile (for SMS)</label><input type="tel" id="nurTestPhone" placeholder="04..."></div>
+      <div class="field" style="margin:0"><label for="nurTestEmail">Your email (for email)</label><input type="email" id="nurTestEmail" value="${esc(/@/.test(state.email || '') ? state.email : '')}"></div></div>
+    <div class="dlg-actions"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="nurTestGo">Send to me</button></div></div>`);
+  $('#nurTestGo').onclick = async () => {
+    $('#nurTestGo').disabled = true;
+    try {
+      const r = await sb.functions.invoke('nurture', { body: { action: 'test', step_code: $('#nurTestStep').value, phone: $('#nurTestPhone').value.trim() || null, email: $('#nurTestEmail').value.trim() || null } });
+      if (r.error) throw new Error(r.error.message || r.error);
+      if (r.data && r.data.error) throw new Error(r.data.error);
+      sheet.close(); toast('Test sent to you');
+    } catch (e) { const g = $('#nurTestGo'); if (g) g.disabled = false; toast(errMsg(e), 6000); }
+  };
+}
 async function bbRemoveEntry(c, entryId, name) {
   const e = ((bbData[c.cycle_id] && bbData[c.cycle_id].entries) || []).find(x => x.entry_id === entryId);
   const warn = e && (e.booked_at || e.paid) ? `<p class="hint">They're already ${e.paid ? 'marked paid' : 'booked'}. Removing them here only takes them off this list &mdash; if they were booked into EFC, remove them there by hand too.</p>` : '';
@@ -2970,6 +3042,7 @@ function renderGrading() {
       <div class="stat"><span class="n">${rows.filter(x => x.st === 'passed').length}</span><span class="l">Passed</span></div>
     </div>
     <div class="card" id="grBooking" hidden></div>
+    <div class="card" id="grNurture" hidden></div>
     <div class="seg" role="group" aria-label="Show">${Object.entries(GR_FILTERS).map(([k, [t]]) => `<button data-grf="${k}" aria-pressed="${G.filter === k}">${t}<small>${count(k)}</small></button>`).join('')}</div>
     <input type="search" id="grSearch" placeholder="Search name or Student ID" aria-label="Search" value="${esc(G.search)}">
     <ul class="list" id="grListItems"></ul>
@@ -2984,6 +3057,7 @@ function renderGrading() {
   const sb3 = $('#grSelect'); if (sb3) sb3.onclick = () => { grSel.on ? stopGrSelect() : startGrSelect(); renderGrading(); };
   renderGrList();
   renderBbBooking(c);
+  renderNurture(c);
 }
 function visibleGr() {
   const G = state.gr, q = G.search.toLowerCase();
@@ -3931,7 +4005,7 @@ async function renderMore() {
         <div class="row"><button type="button" class="btn sm" id="setTextCheck">Check the GoHighLevel link</button><span class="hint grow" id="setTextState"></span></div>
       </details></div>` : ''}
       ${state.nurtureReady ? `<div class="section"><details><summary><b>Grading enrolment sequence</b> <span class="muted small">${state.nurtureSteps.length} messages</span></summary>
-        <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} {prep_time}. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
+        <p class="hint" style="margin:8px 0">The sequence that nudges invited black belt candidates to enrol and pay, then switches to booked-in reminders once they pay. Edit any wording, date or time here. Fields: {first_name} {name} {belt} (going for) {current_belt} {grading_date} {link} (their enrolment link) {essay_link} (their own essay link, made if they need one) {prep_time}. Nothing sends until an admin presses Start on a cycle, and never to anyone already paid or waived.</p>
         <div class="grid2">
           <div class="field"><label for="setNurDeadline">Enrolment deadline</label><input type="date" id="setNurDeadline" value="${esc(S.nurture_deadline || '')}"></div>
           <div class="field"><label for="setPrepDate">Final prep session date</label><input type="date" id="setPrepDate" value="${esc(S.prep_session_date || '')}"></div>

@@ -31,10 +31,14 @@ export const timeReached = (sendAt, nowHHMM) => String(nowHHMM) >= String(sendAt
 const first = n => String(n || '').trim().split(/\s+/)[0] || '';
 export function phoneE164(p) { let s = String(p || '').replace(/[^\d+]/g, ''); if (!s) return null; if (s.startsWith('+')) return /^\+\d{8,15}$/.test(s) ? s : null; if (s.startsWith('61') && s.length >= 11) return '+' + s; if (s.startsWith('0') && s.length === 10) return '+61' + s.slice(1); if (s.length === 9 && s.startsWith('4')) return '+61' + s; return null; }
 
+// A short url-safe essay token, the same shape as prep_essay_links makes (12 chars).
+export const essayToken = () => { const b = crypto.getRandomValues(new Uint8Array(9)); let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').slice(0, 12); };
+
 // Fill a template. {essay} / {essay_bullet} appear only when the belt still needs an essay; the rest are plain fields.
 export function render(tpl, v, needsEssay) {
-  const essay = needsEssay ? `${v.first_name}'s black belt essay is also due before grading — it's on the same personal link.\n\n` : '';
-  const bullet = needsEssay ? `\n- Essay: submit it before grading through ${v.first_name}'s personal link.` : '';
+  const where = v.essay_link || 'their personal link';
+  const essay = needsEssay ? `${v.first_name}'s black belt essay is also due before grading. Submit it here: ${where}\n\n` : '';
+  const bullet = needsEssay ? `\n- Essay: submit ${v.first_name}'s black belt essay before grading — ${where}` : '';
   let out = String(tpl || '').replace(/\{essay\}/g, essay).replace(/\{essay_bullet\}/g, bullet);
   out = out.replace(/\{(\w+)\}/g, (m, k) => (v[k] != null ? v[k] : ''));
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -119,7 +123,7 @@ export async function handle(req, db, env = {}, http = fetch) {
       if (!step) return fail('Unknown step.', 404);
       if (step.channel === 'call') return json({ ok: true, skipped: 'This step is the phone call, nothing to send.' });
       const { data: cs } = await db.from('prep_settings').select('prep_session_date').eq('id', 1).maybeSingle();
-      const sample = { first_name: 'Sam', name: 'Sam Lee', belt: '1st Dan Black Belt', current_belt: 'Probationary Black Belt', grading_date: longDate('2026-12-05'), link: SITE + 'b#sampletoken', prep_time: '10:30am to 12:30pm' };
+      const sample = { first_name: 'Sam', name: 'Sam Lee', belt: '1st Dan Black Belt', current_belt: 'Probationary Black Belt', grading_date: longDate('2026-12-05'), link: SITE + 'b#sampletoken', prep_time: '10:30am to 12:30pm', essay_link: SITE + 'e/#sampleessay' };
       const text = render(step.body, sample, true), subject = step.subject ? render(step.subject, sample, true) : '[test]';
       if (!(ready || testing)) return fail('GoHighLevel is not set up yet.', 409);
       const phone = phoneE164(body.phone), email = body.email || null;
@@ -129,6 +133,43 @@ export async function handle(req, db, env = {}, http = fetch) {
       const cid = await contactFor({ full_name: 'AMA test', email, phone });
       if (step.channel === 'email') await sendEmail(cid, subject, text); else await sendSms(cid, text);
       return json({ ok: true, sent: true });
+    }
+
+    // ---- A family replied (GoHighLevel "customer replied" workflow posts here with the hub key) ----
+    // Any reply pauses that student's enrolment messages for 2 days and raises a "concern" call for an instructor.
+    // STOP / unsubscribe opts them out of the sequence entirely.
+    if (body.action === 'reply') {
+      const { data: setg } = await db.from('prep_settings').select('nurture_hub_key').eq('id', 1).maybeSingle();
+      if (!setg || !setg.nurture_hub_key || String(body.key || '') !== setg.nurture_hub_key) return fail('Not allowed.', 403);
+      const p9 = String(body.phone || '').replace(/\D/g, '').slice(-9);
+      const msg = String(body.message || '').trim();
+      if (p9.length !== 9) return json({ ok: true, matched: 0 });
+      const isStop = /^\s*(stop|unsubscribe|opt\s?out|end)\b/i.test(msg);
+      const today = sydToday(new Date());
+      const { data: runs } = await db.from('prep_nurture_runs').select('cycle_id').not('started_at', 'is', null);
+      const cycles = (runs || []).map(r => r.cycle_id);
+      let matched = 0;
+      for (const cycle of cycles) {
+        const { data: cands } = await db.from('prep_overview').select('student_id, grading_fee_status').eq('cycle_id', cycle).eq('is_grading', true);
+        if (!cands || !cands.length) continue;
+        const ids = cands.map(c => c.student_id);
+        const { data: studs } = await db.from('prep_students').select('student_id, contact_phone').in('student_id', ids);
+        const last9 = x => String(x || '').replace(/\D/g, '').slice(-9);
+        for (const s of studs || []) {
+          if (last9(s.contact_phone) !== p9) continue;
+          const paid = ['paid', 'waived'].includes((cands.find(c => c.student_id === s.student_id) || {}).grading_fee_status);
+          matched++;
+          const patch = isStop ? { stopped: true } : { paused_until: addDays(today, 2) };
+          const { data: ex } = await db.from('prep_nurture_state').select('student_id').eq('cycle_id', cycle).eq('student_id', s.student_id).maybeSingle();
+          if (ex) await db.from('prep_nurture_state').update({ ...patch, updated_at: new Date().toISOString() }).eq('cycle_id', cycle).eq('student_id', s.student_id);
+          else await db.from('prep_nurture_state').insert({ cycle_id: cycle, student_id: s.student_id, joined_on: today, ...patch });
+          if (!isStop && !paid) {
+            const { data: open } = await db.from('prep_calls').select('call_id').eq('cycle_id', cycle).eq('student_id', s.student_id).eq('reason', 'concern').eq('done', false).maybeSingle();
+            if (!open) await db.from('prep_calls').insert({ cycle_id: cycle, student_id: s.student_id, reason: 'concern', note: msg.slice(0, 500), callback_on: today });
+          }
+        }
+      }
+      return json({ ok: true, matched, stop: isStop });
     }
 
     // ---- The scheduled run ----
@@ -173,8 +214,9 @@ export async function handle(req, db, env = {}, http = fetch) {
       const done = new Set((logs || []).map(l => l.student_id + '|' + l.step_code));
       const { data: eqs } = await db.from('prep_essay_questions').select('target_rank');
       const essayRanks = new Set((eqs || []).map(e => e.target_rank));
-      const { data: essays } = await db.from('prep_essays').select('student_id, target_rank, status').eq('cycle_id', cycle);
+      const { data: essays } = await db.from('prep_essays').select('student_id, target_rank, status, token').eq('cycle_id', cycle);
       const essaySt = Object.fromEntries((essays || []).map(e => [e.student_id + '|' + e.target_rank, e.status]));
+      const essayTok = Object.fromEntries((essays || []).map(e => [e.student_id + '|' + e.target_rank, e.token]));
       const { data: bdays } = await db.from('cb_days').select('day_id, grading_date, belts').eq('prep_cycle_id', cycle).eq('bb', true);
       const dayBy = Object.fromEntries((bdays || []).map(d => [d.day_id, d]));
       const er = (bdays && bdays.length) ? await db.from('cb_entries').select('member_key, belt_to, token, day_id').in('day_id', bdays.map(d => d.day_id)) : { data: [] };
@@ -195,7 +237,14 @@ export async function handle(req, db, env = {}, http = fetch) {
         const link = ent && ent.token ? (SITE + 'b#' + ent.token) : '';
         const prepTime = (tgroups || []).filter(g => (g.ranks || []).includes(target)).map(g => g.time_label).join(' and ');
         const needsEssay = essayRanks.has(target) && !['submitted', 'reviewed'].includes(essaySt[c.student_id + '|' + target] || '');
-        const vars = { first_name: first(s.full_name || c.full_name), name: s.full_name || c.full_name, belt: target || '', current_belt: s.belt_rank || c.belt_rank || '', grading_date: longDate(gradingYmd), link, prep_time: prepTime };
+        // Their own essay link; make one if they need an essay but don't have a link yet.
+        let essayLink = '';
+        if (needsEssay) {
+          let tok = essayTok[c.student_id + '|' + target];
+          if (!tok) { tok = essayToken(); await db.from('prep_essays').insert({ cycle_id: cycle, student_id: c.student_id, target_rank: target, token: tok }); essayTok[c.student_id + '|' + target] = tok; }
+          essayLink = SITE + 'e/#' + tok;
+        }
+        const vars = { first_name: first(s.full_name || c.full_name), name: s.full_name || c.full_name, belt: target || '', current_belt: s.belt_rank || c.belt_rank || '', grading_date: longDate(gradingYmd), link, prep_time: prepTime, essay_link: essayLink };
         const phone = s.contact_phone, email = s.contact_email;
 
         if (!paid) {
